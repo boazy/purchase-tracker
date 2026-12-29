@@ -1,0 +1,13 @@
+/target/
+/.jj/
+.env*
+*.db*
+*.sqlite*
+*.eml
+*.mbox
+*.pem
+*.key
+/config.toml
+/profiles/
+/receipts/
+/.DS_Store
