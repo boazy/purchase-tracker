@@ -3,6 +3,7 @@ mod config;
 mod enrich;
 mod ledger;
 mod mail;
+mod rates;
 mod rpc;
 mod schedule;
 mod sync;
@@ -68,11 +69,15 @@ enum Command {
         #[arg(default_value = "")]
         term: String,
     },
-    /// Sum non-cancelled merchandise by currency with explicit rates, e.g. --rate USD=150
+    /// Convert active purchases using historical ECB rates via Frankfurter
     Report {
+        /// Use cached rates and explicit overrides only
+        #[arg(long)]
+        offline: bool,
         /// Use recorded payments instead; fail if any line lacks an explicit amount
         #[arg(long)]
         paid: bool,
+        /// Override historical rates for a currency, e.g. USD=150 (JPY per USD)
         #[arg(long,value_parser=parse_rate)]
         rate: Vec<(Currency, Decimal)>,
     },
@@ -142,8 +147,12 @@ fn main() -> Result<()> {
                 println!("{row}");
             }
         }
-        Command::Report { rate, paid } => {
-            let total = ledger::report(&db, &cfg.reporting_currency, &rate, paid)?;
+        Command::Report {
+            rate,
+            paid,
+            offline,
+        } => {
+            let total = ledger::report(&db, &cfg.reporting_currency, &rate, paid, offline)?;
             println!("Total: {} {total}", cfg.reporting_currency);
         }
         Command::Categories => {

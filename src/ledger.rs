@@ -436,14 +436,17 @@ pub fn report(
     reporting: &Currency,
     rates: &[(Currency, Decimal)],
     paid: bool,
+    offline: bool,
 ) -> Result<Decimal> {
-    let mut totals = BTreeMap::<String, Decimal>::new();
-    let mut stmt = db.prepare("SELECT currency,total,paid FROM priced_items
+    let mut totals = BTreeMap::<Currency, BTreeMap<Date, Decimal>>::new();
+    let mut stmt = db.prepare("SELECT currency,total,paid,purchased FROM priced_items
         WHERE lower(trim(coalesce(status,''))) NOT IN
         ('cancelled','canceled','refunded','returned','unpaid','awaiting payment','キャンセル済み','キャンセル','返金済み')")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let subtotal = totals.entry(row.get(0)?).or_default();
+        let currency = row.get_ref(0)?.as_str()?.parse()?;
+        let day = row.get_ref(3)?.as_str()?.parse()?;
+        let subtotal = totals.entry(currency).or_default().entry(day).or_default();
         let amount: String = if paid {
             row.get::<_,Option<String>>(2)?.ok_or_else(||eyre!("payment amounts are missing for some items; use report without --paid for merchandise totals"))?
         } else {
@@ -454,21 +457,25 @@ pub fn report(
             .ok_or_else(|| eyre!("subtotal overflow"))?;
     }
     let mut sum = Decimal::ZERO;
-    let target = reporting.to_string();
-    for (code, subtotal) in totals {
+    drop(rows);
+    drop(stmt);
+    for (code, amounts) in totals {
+        let subtotal = amounts
+            .values()
+            .try_fold(Decimal::ZERO, |sum, value| sum.checked_add(*value))
+            .ok_or_else(|| eyre!("subtotal overflow"))?;
         println!("{code} {subtotal}");
-        let rate = if code == target {
-            Decimal::ONE
+        let converted = if code == *reporting {
+            subtotal
+        } else if let Some((_, rate)) = rates.iter().find(|(c, _)| *c == code) {
+            subtotal
+                .checked_mul(*rate)
+                .ok_or_else(|| eyre!("report overflow"))?
         } else {
-            rates
-                .iter()
-                .find(|(c, _)| c.to_string() == code)
-                .ok_or_else(|| eyre!("supply --rate {code}=<units of {target}>"))?
-                .1
+            crate::rates::convert(db, code, *reporting, &amounts, offline)?
         };
-        sum = subtotal
-            .checked_mul(rate)
-            .and_then(|v| sum.checked_add(v))
+        sum = sum
+            .checked_add(converted)
             .ok_or_else(|| eyre!("report overflow"))?;
     }
     Ok(sum)

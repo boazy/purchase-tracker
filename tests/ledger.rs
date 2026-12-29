@@ -41,7 +41,7 @@ fn original_amounts_and_normalized_substrings_survive_reimport() {
     app.ok(&["import", "lines.json"]);
     assert_eq!(app.ok(&["search", "電池"]).lines().count(), 1);
     assert!(app.ok(&["search", "sony wh1000xm5"]).contains("2.50"));
-    assert!(!app.run(&["report"]).status.success());
+    assert!(!app.run(&["report", "--offline"]).status.success());
     assert!(
         app.ok(&["report", "--rate", "USD=150"])
             .contains("Total: JPY 525")
@@ -52,6 +52,29 @@ fn original_amounts_and_normalized_substrings_survive_reimport() {
             .contains("Total: USD 4.00")
     );
     assert!(app.ok(&["search", "電池"]).contains("JPY"));
+}
+
+#[test]
+fn conversion_uses_purchase_day_and_manual_rates_override_cache() {
+    let app = App::seed();
+    let db = rusqlite::Connection::open(app.0.path().join("purchases/purchases.db")).unwrap();
+    assert!(!app.run(&["report", "--offline"]).status.success());
+    db.execute_batch(
+        "INSERT INTO fx_rates(base,quote,day,observed,rate) VALUES
+        ('USD','JPY','2015-02-01','2015-01-30','110.2'),
+        ('USD','JPY','2015-02-02','2015-02-02','109.5');",
+    )
+    .unwrap();
+    app.write("more.json",r#"[{"source":"shop","reference":"c","title":"Batteries","purchased":"2015-02-02","total":"2","currency":"USD"}]"#);
+    app.ok(&["import", "more.json"]);
+    assert!(
+        app.ok(&["report", "--offline"])
+            .contains("Total: JPY 644.5")
+    );
+    assert!(
+        app.ok(&["report", "--offline", "--rate", "USD=100"])
+            .contains("Total: JPY 600")
+    );
 }
 
 #[test]
