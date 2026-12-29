@@ -1,0 +1,755 @@
+Food and Drink/Groceries/Fresh Produce/Vegetables
+Food and Drink/Groceries/Fresh Produce/Fruit
+Food and Drink/Groceries/Fresh Produce/Mushrooms
+Food and Drink/Groceries/Meat
+Food and Drink/Groceries/Poultry
+Food and Drink/Groceries/Seafood/Fresh Fish
+Food and Drink/Groceries/Seafood/Sashimi and Sushi Grade
+Food and Drink/Groceries/Seafood/Dried and Processed Seafood
+Food and Drink/Groceries/Dairy and Eggs/Milk
+Food and Drink/Groceries/Dairy and Eggs/Cheese
+Food and Drink/Groceries/Dairy and Eggs/Yogurt
+Food and Drink/Groceries/Dairy and Eggs/Butter and Cream
+Food and Drink/Groceries/Dairy and Eggs/Eggs
+Food and Drink/Groceries/Plant-Based Alternatives
+Food and Drink/Groceries/Bakery/Bread
+Food and Drink/Groceries/Bakery/Pastries
+Food and Drink/Groceries/Rice and Grains/Rice
+Food and Drink/Groceries/Rice and Grains/Other Grains
+Food and Drink/Groceries/Noodles and Pasta/Pasta
+Food and Drink/Groceries/Noodles and Pasta/Udon Soba and Ramen
+Food and Drink/Groceries/Noodles and Pasta/Instant Noodles
+Food and Drink/Groceries/Tofu and Soy Products/Tofu
+Food and Drink/Groceries/Tofu and Soy Products/Natto
+Food and Drink/Groceries/Tofu and Soy Products/Soy Milk
+Food and Drink/Groceries/Pickles and Tsukemono
+Food and Drink/Groceries/Seaweed and Dried Goods
+Food and Drink/Groceries/Pantry/Canned and Jarred Food
+Food and Drink/Groceries/Pantry/Cereals and Breakfast
+Food and Drink/Groceries/Pantry/Flour and Baking Supplies
+Food and Drink/Groceries/Pantry/Sugar and Sweeteners
+Food and Drink/Groceries/Pantry/Nuts and Dried Fruit
+Food and Drink/Groceries/Pantry/Spreads Honey and Jam
+Food and Drink/Groceries/Pantry/Legumes and Beans
+Food and Drink/Groceries/Seasonings/Soy Sauce and Miso
+Food and Drink/Groceries/Seasonings/Dashi and Stock
+Food and Drink/Groceries/Seasonings/Oils and Vinegar
+Food and Drink/Groceries/Seasonings/Spices and Herbs
+Food and Drink/Groceries/Seasonings/Sauces and Condiments
+Food and Drink/Groceries/Seasonings/Curry Roux and Mixes
+Food and Drink/Groceries/Frozen Food/Frozen Meals
+Food and Drink/Groceries/Frozen Food/Frozen Vegetables
+Food and Drink/Groceries/Frozen Food/Ice Cream and Frozen Desserts
+Food and Drink/Groceries/Prepared Food/Deli and Side Dishes
+Food and Drink/Groceries/Prepared Food/Bento and Onigiri
+Food and Drink/Groceries/Prepared Food/Retort Pouch Meals
+Food and Drink/Groceries/Snacks/Chips and Crackers
+Food and Drink/Groceries/Snacks/Senbei and Rice Crackers
+Food and Drink/Groceries/Snacks/Chocolate and Candy
+Food and Drink/Groceries/Snacks/Wagashi
+Food and Drink/Groceries/Snacks/Cookies and Biscuits
+Food and Drink/Groceries/Baby Food
+Food and Drink/Groceries/International and Imported Foods
+Food and Drink/Groceries/Health Foods
+Food and Drink/Beverages/Water
+Food and Drink/Beverages/Tea/Green Tea
+Food and Drink/Beverages/Tea/Black and Herbal Tea
+Food and Drink/Beverages/Tea/Bottled Tea
+Food and Drink/Beverages/Coffee/Coffee Beans and Ground
+Food and Drink/Beverages/Coffee/Instant and Drip Bags
+Food and Drink/Beverages/Coffee/Canned and Bottled Coffee
+Food and Drink/Beverages/Soft Drinks
+Food and Drink/Beverages/Juice
+Food and Drink/Beverages/Sports and Energy Drinks
+Food and Drink/Beverages/Vending Machine Drinks
+Food and Drink/Alcohol/Beer and Happoshu
+Food and Drink/Alcohol/Chuhai and Highball
+Food and Drink/Alcohol/Sake
+Food and Drink/Alcohol/Shochu and Awamori
+Food and Drink/Alcohol/Wine
+Food and Drink/Alcohol/Whisky/Japanese Whisky
+Food and Drink/Alcohol/Whisky/Imported Whisky
+Food and Drink/Alcohol/Umeshu and Fruit Liqueurs
+Food and Drink/Alcohol/Spirits and Liqueurs
+Food and Drink/Alcohol/Craft Beer
+Food and Drink/Dining Out/Restaurants/Casual Dining
+Food and Drink/Dining Out/Restaurants/Fine Dining
+Food and Drink/Dining Out/Restaurants/Sushi
+Food and Drink/Dining Out/Restaurants/Ramen
+Food and Drink/Dining Out/Restaurants/Yakiniku and Barbecue
+Food and Drink/Dining Out/Restaurants/Family Restaurants
+Food and Drink/Dining Out/Restaurants/Set Meal and Teishoku
+Food and Drink/Dining Out/Izakaya and Bars
+Food and Drink/Dining Out/Fast Food
+Food and Drink/Dining Out/Cafes and Coffee Shops
+Food and Drink/Dining Out/Bakeries and Dessert Shops
+Food and Drink/Dining Out/Work Lunch
+Food and Drink/Dining Out/Cafeteria
+Food and Drink/Dining Out/Food Delivery
+Food and Drink/Dining Out/Takeout
+Food and Drink/Convenience Store/Snacks and Drinks
+Food and Drink/Convenience Store/Meals
+Food and Drink/Meal Kits and Food Subscriptions
+Food and Drink/Specialty Food/Gourmet and Delicatessen
+Food and Drink/Specialty Food/Regional Specialties
+Food and Drink/Specialty Food/Furusato Nozei Return Gifts
+Food and Drink/Groceries/Rice and Grains/Bulk Rice
+Housing/Rent
+Housing/Mortgage/Principal and Interest
+Housing/Mortgage/Fees
+Housing/Property Tax
+Housing/Management and Repair Reserve Fees
+Housing/Moving/Movers
+Housing/Moving/Deposit and Key Money
+Housing/Moving/Agency Fees
+Housing/Moving/Renewal Fees
+Housing/Repairs and Maintenance/Plumbing
+Housing/Repairs and Maintenance/Electrical
+Housing/Repairs and Maintenance/Renovation
+Housing/Repairs and Maintenance/Pest Control
+Housing/Repairs and Maintenance/Locksmith
+Housing/Home Insurance
+Housing/Storage Units
+Housing/Parking
+Housing/Home Purchase/Down Payment
+Housing/Home Purchase/Closing Costs and Registration
+Utilities/Electricity
+Utilities/Gas
+Utilities/Water and Sewer
+Utilities/Heating Fuel and Kerosene
+Utilities/Garbage and Bulky Waste Disposal
+Utilities/Internet/Home Broadband
+Utilities/Internet/Mobile WiFi
+Utilities/Mobile Phone/Plan
+Utilities/Mobile Phone/SIM and eSIM
+Utilities/Mobile Phone/Prepaid Top-Up
+Utilities/Landline
+Utilities/TV License and NHK
+Utilities/Cable and Satellite TV
+Household/Cleaning Supplies/Laundry Detergent
+Household/Cleaning Supplies/Dish Soap
+Household/Cleaning Supplies/Surface Cleaners
+Household/Cleaning Supplies/Cleaning Tools
+Household/Paper Products/Toilet Paper
+Household/Paper Products/Tissues
+Household/Paper Products/Paper Towels
+Household/Kitchen Consumables/Wrap Foil and Bags
+Household/Kitchen Consumables/Sponges
+Household/Trash Bags and Bins
+Household/Batteries
+Household/Light Bulbs
+Household/Air Fresheners and Deodorizers
+Household/Insect Repellent
+Household/Storage and Organization
+Household/Laundry Accessories
+Household/Umbrellas and Rain Gear
+Household/Seasonal/Heat Packs and Kairo
+Household/Seasonal/Cooling Goods
+Household/Seasonal/Dehumidifier Packs
+Household/Household Services/Cleaning Service
+Household/Household Services/Laundry and Dry Cleaning
+Household/Household Services/Coin Laundry
+Household/Household Services/Housekeeping
+Home and Furniture/Furniture/Sofas and Chairs
+Home and Furniture/Furniture/Tables and Desks
+Home and Furniture/Furniture/Beds and Mattresses
+Home and Furniture/Furniture/Futon
+Home and Furniture/Furniture/Storage Furniture
+Home and Furniture/Furniture/Kotatsu
+Home and Furniture/Furniture/Outdoor Furniture
+Home and Furniture/Bedding/Sheets and Covers
+Home and Furniture/Bedding/Pillows
+Home and Furniture/Bedding/Blankets and Duvets
+Home and Furniture/Home Textiles/Curtains and Blinds
+Home and Furniture/Home Textiles/Rugs and Tatami Mats
+Home and Furniture/Home Textiles/Towels
+Home and Furniture/Decor/Wall Art and Frames
+Home and Furniture/Decor/Plants and Vases
+Home and Furniture/Decor/Candles and Fragrance
+Home and Furniture/Decor/Clocks
+Home and Furniture/Lighting/Ceiling Lights
+Home and Furniture/Lighting/Lamps
+Home and Furniture/Kitchen/Cookware/Pots and Pans
+Home and Furniture/Kitchen/Cookware/Knives
+Home and Furniture/Kitchen/Cookware/Utensils and Gadgets
+Home and Furniture/Kitchen/Cookware/Bakeware
+Home and Furniture/Kitchen/Tableware/Dishes and Bowls
+Home and Furniture/Kitchen/Tableware/Glassware and Mugs
+Home and Furniture/Kitchen/Tableware/Chopsticks and Cutlery
+Home and Furniture/Kitchen/Food Storage Containers
+Home and Furniture/Kitchen/Bento Boxes and Water Bottles
+Home and Furniture/Bathroom/Bath Accessories
+Home and Furniture/Bathroom/Shower and Bath Fixtures
+Home and Furniture/Tools and Hardware/Hand Tools
+Home and Furniture/Tools and Hardware/Power Tools
+Home and Furniture/Tools and Hardware/Hardware and Fasteners
+Home and Furniture/Tools and Hardware/Paint and Supplies
+Home and Furniture/Tools and Hardware/Ladders
+Home and Furniture/Safety/Disaster Preparedness Kits
+Home and Furniture/Safety/Fire Extinguishers and Alarms
+Home and Furniture/Safety/Locks and Security
+Garden and Outdoor/Plants and Seeds
+Garden and Outdoor/Soil and Fertilizer
+Garden and Outdoor/Planters and Pots
+Garden and Outdoor/Garden Tools
+Garden and Outdoor/Watering and Irrigation
+Garden and Outdoor/Balcony Gardening
+Garden and Outdoor/Lawn Care
+Garden and Outdoor/Gardening Services
+Appliances/Kitchen Appliances/Refrigerators
+Appliances/Kitchen Appliances/Microwaves and Ovens
+Appliances/Kitchen Appliances/Rice Cookers
+Appliances/Kitchen Appliances/Electric Kettles and Water Dispensers
+Appliances/Kitchen Appliances/Coffee Makers
+Appliances/Kitchen Appliances/Toasters
+Appliances/Kitchen Appliances/Blenders and Mixers
+Appliances/Kitchen Appliances/Dishwashers
+Appliances/Kitchen Appliances/Hot Plates and Induction Cookers
+Appliances/Kitchen Appliances/Air Fryers
+Appliances/Laundry Appliances/Washing Machines
+Appliances/Laundry Appliances/Dryers
+Appliances/Laundry Appliances/Irons and Steamers
+Appliances/Climate Control/Air Conditioners
+Appliances/Climate Control/Heaters
+Appliances/Climate Control/Fans and Circulators
+Appliances/Climate Control/Humidifiers
+Appliances/Climate Control/Dehumidifiers
+Appliances/Climate Control/Air Purifiers
+Appliances/Cleaning Appliances/Vacuum Cleaners
+Appliances/Cleaning Appliances/Robot Vacuums
+Appliances/Personal Care Appliances/Hair Dryers and Stylers
+Appliances/Personal Care Appliances/Electric Shavers
+Appliances/Personal Care Appliances/Electric Toothbrushes
+Appliances/Personal Care Appliances/Massage Devices
+Appliances/Bidet Toilet Seats
+Appliances/Repairs and Extended Warranty
+Electronics/Computers/Laptops
+Electronics/Computers/Desktops
+Electronics/Computers/Tablets
+Electronics/Computers/Components/CPUs
+Electronics/Computers/Components/Graphics Cards
+Electronics/Computers/Components/Memory
+Electronics/Computers/Components/Motherboards
+Electronics/Computers/Components/Power Supplies and Cases
+Electronics/Computers/Components/Cooling
+Electronics/Computers/Storage/SSDs
+Electronics/Computers/Storage/Hard Drives
+Electronics/Computers/Storage/USB Drives and Memory Cards
+Electronics/Computers/Storage/NAS
+Electronics/Computers/Peripherals/Monitors
+Electronics/Computers/Peripherals/Keyboards
+Electronics/Computers/Peripherals/Mice and Trackpads
+Electronics/Computers/Peripherals/Webcams
+Electronics/Computers/Peripherals/Docks and Hubs
+Electronics/Computers/Peripherals/Printers and Scanners
+Electronics/Computers/Peripherals/Printer Ink and Toner
+Electronics/Networking/Routers and Mesh
+Electronics/Networking/Switches and Cables
+Electronics/Phones/Smartphones
+Electronics/Phones/Cases and Screen Protectors
+Electronics/Phones/Chargers and Cables
+Electronics/Phones/Power Banks
+Electronics/Wearables/Smartwatches
+Electronics/Wearables/Fitness Trackers
+Electronics/Audio/Headphones and Earbuds
+Electronics/Audio/Speakers
+Electronics/Audio/Home Audio and Amplifiers
+Electronics/Audio/Microphones
+Electronics/TV and Video/Televisions
+Electronics/TV and Video/Projectors
+Electronics/TV and Video/Streaming Devices
+Electronics/TV and Video/Blu-ray and Recorders
+Electronics/Cameras/Cameras
+Electronics/Cameras/Lenses
+Electronics/Cameras/Camera Accessories
+Electronics/Cameras/Drones
+Electronics/Cameras/Action Cameras
+Electronics/Smart Home/Smart Speakers
+Electronics/Smart Home/Smart Plugs and Lights
+Electronics/Smart Home/Security Cameras
+Electronics/E-Readers
+Electronics/Cables and Adapters
+Electronics/Repairs
+Clothing/Tops/T-Shirts
+Clothing/Tops/Shirts and Blouses
+Clothing/Tops/Sweaters and Knitwear
+Clothing/Tops/Hoodies and Sweatshirts
+Clothing/Bottoms/Pants and Jeans
+Clothing/Bottoms/Shorts
+Clothing/Bottoms/Skirts
+Clothing/Dresses
+Clothing/Outerwear/Coats
+Clothing/Outerwear/Jackets
+Clothing/Outerwear/Rainwear
+Clothing/Suits and Formalwear
+Clothing/Underwear
+Clothing/Socks and Hosiery
+Clothing/Sleepwear and Loungewear
+Clothing/Activewear
+Clothing/Swimwear
+Clothing/Thermal Innerwear
+Clothing/Traditional Japanese/Yukata
+Clothing/Traditional Japanese/Kimono
+Clothing/Traditional Japanese/Accessories and Obi
+Clothing/Workwear and Uniforms
+Clothing/Maternity Wear
+Clothing/Costumes and Cosplay
+Clothing/Tailoring and Alterations
+Shoes/Sneakers
+Shoes/Dress Shoes
+Shoes/Boots
+Shoes/Sandals and Slippers
+Shoes/Sports Shoes
+Shoes/Shoe Care and Repair
+Accessories/Bags/Backpacks
+Accessories/Bags/Handbags
+Accessories/Bags/Wallets and Card Cases
+Accessories/Bags/Luggage
+Accessories/Bags/Eco Bags
+Accessories/Hats and Caps
+Accessories/Scarves and Gloves
+Accessories/Belts
+Accessories/Jewelry
+Accessories/Watches
+Accessories/Sunglasses
+Accessories/Hair Accessories
+Accessories/Handkerchiefs
+Personal Care/Hair Care/Shampoo and Conditioner
+Personal Care/Hair Care/Styling Products
+Personal Care/Hair Care/Hair Color
+Personal Care/Skin Care/Cleansers
+Personal Care/Skin Care/Lotions and Moisturizers
+Personal Care/Skin Care/Sunscreen
+Personal Care/Skin Care/Face Masks
+Personal Care/Makeup/Face Makeup
+Personal Care/Makeup/Eye Makeup
+Personal Care/Makeup/Lip Products
+Personal Care/Makeup/Tools and Brushes
+Personal Care/Body Care/Body Wash and Soap
+Personal Care/Body Care/Bath Salts and Additives
+Personal Care/Body Care/Deodorant
+Personal Care/Oral Care
+Personal Care/Shaving and Grooming
+Personal Care/Fragrance
+Personal Care/Feminine Care
+Personal Care/Nail Care
+Personal Care/Contact Lens Supplies
+Personal Care/Services/Haircut
+Personal Care/Services/Hair Coloring and Perm
+Personal Care/Services/Nail Salon
+Personal Care/Services/Esthetic Salon
+Personal Care/Services/Massage
+Personal Care/Services/Hair Removal
+Health/Medical/Doctor Visits
+Health/Medical/Specialist Visits
+Health/Medical/Hospital Stays
+Health/Medical/Emergency
+Health/Medical/Health Checkups
+Health/Medical/Vaccinations
+Health/Medical/Lab Tests
+Health/Dental/Checkups and Cleaning
+Health/Dental/Treatment
+Health/Dental/Orthodontics
+Health/Vision/Eye Exams
+Health/Vision/Glasses
+Health/Vision/Contact Lenses
+Health/Pharmacy/Prescriptions
+Health/Pharmacy/Cold and Flu Medicine
+Health/Pharmacy/Pain Relief
+Health/Pharmacy/Stomach and Digestive
+Health/Pharmacy/Allergy Medicine
+Health/Pharmacy/Eye Drops
+Health/Pharmacy/Topical and Patches
+Health/Pharmacy/First Aid
+Health/Pharmacy/Masks
+Health/Supplements and Vitamins
+Health/Medical Devices/Thermometers and Monitors
+Health/Medical Devices/Hearing Aids
+Health/Mental Health/Therapy and Counseling
+Health/Alternative Medicine/Acupuncture
+Health/Alternative Medicine/Chiropractic and Seitai
+Health/Alternative Medicine/Kampo
+Health/Maternity and Fertility
+Health/Elder Care and Nursing Care/Care Services
+Health/Elder Care and Nursing Care/Care Supplies
+Health/Elder Care and Nursing Care/Mobility Aids
+Fitness and Sports/Gym and Memberships
+Fitness and Sports/Classes/Yoga and Pilates
+Fitness and Sports/Classes/Martial Arts
+Fitness and Sports/Classes/Swimming
+Fitness and Sports/Classes/Personal Training
+Fitness and Sports/Equipment/Home Gym Equipment
+Fitness and Sports/Equipment/Running
+Fitness and Sports/Equipment/Cycling
+Fitness and Sports/Equipment/Golf
+Fitness and Sports/Equipment/Tennis and Racket Sports
+Fitness and Sports/Equipment/Ball Sports
+Fitness and Sports/Equipment/Winter Sports
+Fitness and Sports/Equipment/Water Sports
+Fitness and Sports/Equipment/Climbing
+Fitness and Sports/Event and Race Fees
+Fitness and Sports/Sports Nutrition
+Fitness and Sports/Golf Rounds and Driving Range
+Outdoor Recreation/Camping/Tents and Shelters
+Outdoor Recreation/Camping/Sleeping Gear
+Outdoor Recreation/Camping/Camp Cooking
+Outdoor Recreation/Camping/Campsite Fees
+Outdoor Recreation/Hiking/Hiking Gear
+Outdoor Recreation/Hiking/Backpacks and Packs
+Outdoor Recreation/Fishing/Tackle and Gear
+Outdoor Recreation/Fishing/Licenses and Fees
+Outdoor Recreation/Outdoor Apparel
+Transportation/Public Transit/Train
+Transportation/Public Transit/Bus
+Transportation/Public Transit/Commuter Pass
+Transportation/Public Transit/IC Card Top-Up
+Transportation/Public Transit/Shinkansen and Limited Express
+Transportation/Public Transit/Ferry
+Transportation/Taxi and Rideshare
+Transportation/Car/Car Purchase
+Transportation/Car/Car Loan
+Transportation/Car/Fuel
+Transportation/Car/EV Charging
+Transportation/Car/Insurance
+Transportation/Car/Maintenance and Repairs
+Transportation/Car/Tires
+Transportation/Car/Shaken Inspection
+Transportation/Car/Automobile Tax
+Transportation/Car/Parking
+Transportation/Car/Tolls and ETC
+Transportation/Car/Car Wash
+Transportation/Car/Accessories and Parts
+Transportation/Car/Rental and Car Sharing
+Transportation/Car/Lease
+Transportation/Bicycle/Bicycle Purchase
+Transportation/Bicycle/Parts and Repairs
+Transportation/Bicycle/Bicycle Parking
+Transportation/Bicycle/Bike Share
+Transportation/Bicycle/Registration and Insurance
+Transportation/Motorcycle and Scooter/Purchase
+Transportation/Motorcycle and Scooter/Fuel and Maintenance
+Transportation/Motorcycle and Scooter/Gear
+Transportation/Micromobility/E-Scooter Rental
+Travel/Flights/Domestic
+Travel/Flights/International
+Travel/Flights/Baggage and Seat Fees
+Travel/Accommodation/Hotels
+Travel/Accommodation/Ryokan
+Travel/Accommodation/Vacation Rentals
+Travel/Accommodation/Hostels and Capsule Hotels
+Travel/Ground Transport/Rail Passes
+Travel/Ground Transport/Highway Bus
+Travel/Ground Transport/Airport Transfer
+Travel/Ground Transport/Car Rental
+Travel/Tours and Activities
+Travel/Attractions and Admission
+Travel/Onsen and Bathhouses
+Travel/Travel Insurance
+Travel/Visas and Passports
+Travel/Luggage Delivery
+Travel/Travel SIM and Roaming
+Travel/Souvenirs/Omiyage
+Travel/Souvenirs/Keepsakes
+Travel/Currency Exchange Fees
+Travel/Duty Free
+Entertainment/Movies and Cinema
+Entertainment/Concerts and Live Music
+Entertainment/Theater and Performing Arts
+Entertainment/Sports Events
+Entertainment/Museums and Galleries
+Entertainment/Theme Parks
+Entertainment/Zoos and Aquariums
+Entertainment/Karaoke
+Entertainment/Arcades and Game Centers
+Entertainment/Crane Games and Gachapon
+Entertainment/Bowling and Billiards
+Entertainment/Escape Rooms
+Entertainment/Nightlife and Clubs
+Entertainment/Pachinko and Gambling
+Entertainment/Lottery
+Entertainment/Horse Racing and Public Betting
+Entertainment/Events and Festivals
+Entertainment/Fan Events and Conventions
+Entertainment/Ticketing Fees
+Entertainment/Comedy and Rakugo
+Hobbies/Video Games/Consoles
+Hobbies/Video Games/Physical Games
+Hobbies/Video Games/Controllers and Accessories
+Hobbies/Video Games/Retro Games
+Hobbies/Tabletop Games/Board Games
+Hobbies/Tabletop Games/Trading Card Games
+Hobbies/Tabletop Games/Tabletop RPGs
+Hobbies/Tabletop Games/Miniatures and Wargames
+Hobbies/Tabletop Games/Puzzles
+Hobbies/Tabletop Games/Mahjong Shogi and Go
+Hobbies/Models and Figures/Gunpla and Plastic Models
+Hobbies/Models and Figures/Scale Figures
+Hobbies/Models and Figures/Model Tools and Paint
+Hobbies/Models and Figures/Model Trains
+Hobbies/Models and Figures/RC Vehicles
+Hobbies/Anime and Otaku Goods/Character Merchandise
+Hobbies/Anime and Otaku Goods/Acrylic Stands and Keychains
+Hobbies/Anime and Otaku Goods/Blind Boxes and Ichiban Kuji
+Hobbies/Anime and Otaku Goods/Doujinshi
+Hobbies/Anime and Otaku Goods/Idol Merchandise
+Hobbies/Collectibles/Coins and Stamps
+Hobbies/Collectibles/Trading Cards Singles
+Hobbies/Collectibles/Antiques
+Hobbies/Collectibles/Toys and Vintage
+Hobbies/Collectibles/Goshuin and Stamp Books
+Hobbies/Arts and Crafts/Drawing and Painting Supplies
+Hobbies/Arts and Crafts/Calligraphy
+Hobbies/Arts and Crafts/Origami and Paper Craft
+Hobbies/Arts and Crafts/Knitting and Yarn
+Hobbies/Arts and Crafts/Sewing and Fabric
+Hobbies/Arts and Crafts/Beading and Jewelry Making
+Hobbies/Arts and Crafts/Pottery and Ceramics
+Hobbies/Arts and Crafts/Woodworking
+Hobbies/Arts and Crafts/Leathercraft
+Hobbies/Arts and Crafts/Resin and Handmade Accessories
+Hobbies/Arts and Crafts/Handmade Goods Purchased
+Hobbies/Music/Instruments
+Hobbies/Music/Instrument Accessories and Strings
+Hobbies/Music/Sheet Music
+Hobbies/Music/Recording Equipment
+Hobbies/Music/Instrument Repair
+Hobbies/Music/Studio Rental
+Hobbies/Photography/Film and Development
+Hobbies/Photography/Prints
+Hobbies/Electronics and Maker/Microcontrollers and Boards
+Hobbies/Electronics and Maker/Components and Tools
+Hobbies/Electronics and Maker/3D Printing
+Hobbies/Bonsai
+Hobbies/Aquarium
+Hobbies/Astronomy
+Hobbies/Cooking Hobby Equipment
+Hobbies/Tea Ceremony and Ikebana
+Hobbies/Stationery Enthusiast/Fountain Pens and Ink
+Hobbies/Stationery Enthusiast/Notebooks and Planners
+Hobbies/Stationery Enthusiast/Washi Tape and Stickers
+Books and Media/Books/Fiction
+Books and Media/Books/Nonfiction
+Books and Media/Books/Technical and Professional
+Books and Media/Books/Manga
+Books and Media/Books/Light Novels
+Books and Media/Books/Children's Books
+Books and Media/Books/Textbooks
+Books and Media/Books/Used Books
+Books and Media/Magazines
+Books and Media/Newspapers
+Books and Media/Music/CDs
+Books and Media/Music/Vinyl Records
+Books and Media/Video/DVDs and Blu-rays
+Books and Media/Video/Anime Blu-rays
+Books and Media/Library Fees
+Digital/Software/Operating Systems
+Digital/Software/Productivity
+Digital/Software/Creative and Design
+Digital/Software/Developer Tools
+Digital/Software/Security and Antivirus
+Digital/Software/Utilities
+Digital/Apps/Mobile Apps
+Digital/Apps/In-App Purchases
+Digital/Games/Digital Games
+Digital/Games/DLC and Season Passes
+Digital/Games/In-Game Currency
+Digital/Games/Gacha
+Digital/Ebooks and Digital Manga
+Digital/Audiobooks
+Digital/Digital Music Purchases
+Digital/Digital Video Purchases and Rentals
+Digital/Digital Art Assets and Fonts
+Digital/Stock Media
+Digital/NFTs and Digital Collectibles
+Subscriptions/Streaming Video
+Subscriptions/Streaming Music
+Subscriptions/Anime Streaming
+Subscriptions/Podcasts and Audio
+Subscriptions/News and Magazines
+Subscriptions/Cloud Storage
+Subscriptions/Password Managers
+Subscriptions/VPN
+Subscriptions/AI Services
+Subscriptions/Gaming Subscriptions
+Subscriptions/Shopping Memberships
+Subscriptions/Fan Clubs and Creator Support
+Subscriptions/Software as a Service
+Subscriptions/Learning Platforms
+Subscriptions/Box Subscriptions
+Tech Services/Domains and DNS
+Tech Services/Web Hosting
+Tech Services/Cloud Computing
+Tech Services/Email Hosting
+Tech Services/API Usage
+Tech Services/Certificates
+Tech Services/Code Hosting and CI
+Tech Services/Monitoring and Analytics
+Education/Tuition/School
+Education/Tuition/University
+Education/Tuition/Cram School and Juku
+Education/Language Learning/Classes
+Education/Language Learning/Materials
+Education/Language Learning/Proficiency Exams
+Education/Online Courses
+Education/Workshops and Seminars
+Education/Certifications and Exams
+Education/Lessons and Tutoring
+Education/School Supplies
+Education/School Uniforms
+Education/School Lunch and Fees
+Education/Student Loans
+Office and Stationery/Pens and Pencils
+Office and Stationery/Paper and Notebooks
+Office and Stationery/Envelopes and Mailing Supplies
+Office and Stationery/Office Supplies
+Office and Stationery/Hanko and Seals
+Office and Stationery/Calendars and Planners
+Office and Stationery/Greeting Cards and New Year Cards
+Office and Stationery/Office Furniture
+Kids and Baby/Diapers and Wipes
+Kids and Baby/Formula and Feeding
+Kids and Baby/Baby Gear/Strollers
+Kids and Baby/Baby Gear/Car Seats
+Kids and Baby/Baby Gear/Carriers
+Kids and Baby/Baby Gear/Nursery Furniture
+Kids and Baby/Baby Clothing
+Kids and Baby/Kids Clothing
+Kids and Baby/Toys/Educational Toys
+Kids and Baby/Toys/Building Toys
+Kids and Baby/Toys/Dolls and Plush
+Kids and Baby/Toys/Outdoor Toys
+Kids and Baby/Childcare/Daycare and Hoikuen
+Kids and Baby/Childcare/Babysitting
+Kids and Baby/Childcare/After-School Care
+Kids and Baby/Kids Activities and Lessons
+Kids and Baby/Allowance
+Kids and Baby/School Bags and Randoseru
+Pets/Pet Food/Dog Food
+Pets/Pet Food/Cat Food
+Pets/Pet Food/Small Animal and Bird Food
+Pets/Pet Food/Treats
+Pets/Pet Supplies/Litter and Pads
+Pets/Pet Supplies/Toys
+Pets/Pet Supplies/Beds and Carriers
+Pets/Pet Supplies/Leashes and Collars
+Pets/Pet Supplies/Aquarium and Terrarium
+Pets/Veterinary/Checkups and Vaccines
+Pets/Veterinary/Treatment and Surgery
+Pets/Veterinary/Medication
+Pets/Pet Insurance
+Pets/Grooming
+Pets/Pet Sitting and Boarding
+Pets/Pet Adoption and Purchase
+Pets/Pet Registration
+Gifts and Occasions/Gifts/Birthday
+Gifts and Occasions/Gifts/Holiday
+Gifts and Occasions/Gifts/Ochugen and Oseibo
+Gifts and Occasions/Gifts/Valentine's and White Day
+Gifts and Occasions/Gifts/Wedding Gifts
+Gifts and Occasions/Gifts/Baby Gifts
+Gifts and Occasions/Gifts/Return Gifts
+Gifts and Occasions/Gifts/Gift Cards Given
+Gifts and Occasions/Gifts/Catalog Gifts
+Gifts and Occasions/Gifts/Department Store Gift Sets
+Gifts and Occasions/Cash Gifts/Wedding Money
+Gifts and Occasions/Cash Gifts/Otoshidama
+Gifts and Occasions/Cash Gifts/Condolence Money
+Gifts and Occasions/Cash Gifts/Get Well Money
+Gifts and Occasions/Flowers
+Gifts and Occasions/Gift Wrapping and Cards
+Gifts and Occasions/Celebrations/Parties
+Gifts and Occasions/Celebrations/Weddings
+Gifts and Occasions/Celebrations/Shichi-Go-San and Coming of Age
+Gifts and Occasions/Celebrations/Funerals and Memorials
+Gifts and Occasions/Seasonal Events/New Year
+Gifts and Occasions/Seasonal Events/Christmas
+Gifts and Occasions/Seasonal Events/Halloween
+Gifts and Occasions/Seasonal Events/Obon
+Religion and Charity/Donations/Charities
+Religion and Charity/Donations/Crowdfunding
+Religion and Charity/Donations/Disaster Relief
+Religion and Charity/Religious Organizations
+Religion and Charity/Shrine and Temple Offerings
+Religion and Charity/Omamori and Ofuda
+Religion and Charity/Furusato Nozei
+Financial/Bank Fees/Account Fees
+Financial/Bank Fees/ATM Fees
+Financial/Bank Fees/Transfer Fees
+Financial/Bank Fees/International Wire
+Financial/Card Fees/Annual Fees
+Financial/Card Fees/Interest
+Financial/Card Fees/Late Fees
+Financial/Currency Exchange
+Financial/Loan Payments/Personal Loan
+Financial/Loan Payments/Interest
+Financial/Investment/Brokerage Fees
+Financial/Investment/Advisory Fees
+Financial/Payment Service Fees
+Financial/Postage for Financial Documents
+Insurance/Life Insurance
+Insurance/Health Insurance
+Insurance/Disability Insurance
+Insurance/Liability Insurance
+Insurance/Device Insurance
+Insurance/Cancer and Medical Riders
+Taxes and Government/Income Tax
+Taxes and Government/Resident Tax
+Taxes and Government/National Health Insurance
+Taxes and Government/National Pension
+Taxes and Government/Consumption Tax Payments
+Taxes and Government/Fines and Penalties
+Taxes and Government/Government Fees/Certificates and Documents
+Taxes and Government/Government Fees/Residence Card and Visa
+Taxes and Government/Government Fees/Driver's License
+Taxes and Government/Government Fees/Passport
+Taxes and Government/Government Fees/Registration and Stamps
+Professional Services/Legal
+Professional Services/Accounting and Tax Preparation
+Professional Services/Notary and Scrivener
+Professional Services/Translation
+Professional Services/Consulting
+Professional Services/Design and Creative
+Professional Services/Printing and Copying
+Professional Services/Photography Services
+Professional Services/Real Estate Agent
+Professional Services/Recruitment and Career
+Shipping and Postage/Postage Stamps
+Shipping and Postage/Parcel Shipping
+Shipping and Postage/International Shipping
+Shipping and Postage/Forwarding and Proxy Services
+Shipping and Postage/Customs and Import Duties
+Shipping and Postage/Packing Materials
+Shipping and Postage/PO Box and Mail Forwarding
+Work and Business/Business Supplies
+Work and Business/Business Travel
+Work and Business/Client Entertainment
+Work and Business/Coworking Space
+Work and Business/Business Software
+Work and Business/Advertising and Marketing
+Work and Business/Professional Memberships
+Work and Business/Business Equipment
+Work and Business/Contractors and Freelancers
+Work and Business/Inventory for Resale
+Work and Business/Marketplace Selling Fees
+Social and Community/Club and Association Dues
+Social and Community/Neighborhood Association
+Social and Community/Meetups and Social Events
+Social and Community/PTA
+Smoking and Vaping/Cigarettes
+Smoking and Vaping/Heated Tobacco
+Smoking and Vaping/Vape Supplies
+Smoking and Vaping/Accessories
+Secondhand and Marketplace/Used Purchases
+Secondhand and Marketplace/Flea Market Apps
+Secondhand and Marketplace/Auctions
+Secondhand and Marketplace/Proxy Buying Fees
+Cash and Transfers/ATM Withdrawal
+Cash and Transfers/E-Money Top-Up
+Cash and Transfers/Transfers to Friends and Family
+Cash and Transfers/Reimbursements Paid
+Cash and Transfers/Gift Card Purchases
+Cash and Transfers/Points Purchases
+Other/Uncategorized
+Other/Miscellaneous
+Other/Fees and Charges
+Other/Refund Adjustments
