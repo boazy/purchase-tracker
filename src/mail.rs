@@ -19,8 +19,13 @@ use std::{
 #[serde(transparent)]
 struct MessageId(String);
 #[derive(Deserialize)]
+#[serde(transparent)]
+struct ThreadId(String);
+#[derive(Deserialize)]
 struct Message {
     id: MessageId,
+    #[serde(rename = "threadId")]
+    thread_id: Option<ThreadId>,
     #[serde(default)]
     subject: String,
     #[serde(default)]
@@ -190,11 +195,25 @@ pub fn discover(
             if processed >= limit {
                 break;
             }
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM mail_review WHERE account=? AND message=?)",
-                params![account, message.id.0],
-                |r| r.get::<_, bool>(0),
-            )? {
+            let thread = message
+                .thread_id
+                .as_ref()
+                .map(|id| id.0.as_str())
+                .filter(|s| !s.is_empty());
+            if let Some(known) = db
+                .query_row(
+                    "SELECT thread_id FROM mail_review WHERE account=? AND message=?",
+                    params![account, message.id.0],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+            {
+                if thread.is_some() && known.as_deref() != thread {
+                    db.execute(
+                        "UPDATE mail_review SET thread_id=? WHERE account=? AND message=?",
+                        params![thread, account, message.id.0],
+                    )?;
+                }
                 continue;
             }
             let mut refs = OrderRefs::default();
@@ -217,8 +236,8 @@ pub fn discover(
                 lines.push(json!({"source":"gmail","reference":format!("{}:{i}",message.id.0),"order_id":refs.resolve(line.order_id.as_deref(),&message),"title":line.title,"purchased":line.purchased,"currency":currency.to_string(),"total":line.total,"quantity":line.quantity}));
             }
             db.execute(
-                "INSERT INTO mail_review VALUES(?,?,?) ON CONFLICT DO NOTHING",
-                params![account, message.id.0, serde_json::to_string(&lines)?],
+                "INSERT INTO mail_review(account,message,lines,thread_id) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                params![account, message.id.0, serde_json::to_string(&lines)?,thread],
             )?;
             processed += 1;
         }
@@ -257,6 +276,7 @@ mod tests {
     fn order_numbers_survive_phone_redaction_without_sending_them() {
         let message = Message {
             id: MessageId("test".into()),
+            thread_id: None,
             subject: "注文番号123456-20241120-0123456789".into(),
             body: "123456-20241120-0123456789, 123-4567890-1234567".into(),
         };

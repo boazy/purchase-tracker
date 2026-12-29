@@ -17,11 +17,11 @@ mod reconcile;
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Reviewed Gmail lines of one account (`?1`) that are neither imported nor matched to a store
 /// line. Each value is a purchase line whose source is scoped to the account.
-pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.account,'$.email_url',gmail_url(m.account,m.message)) AS value
+pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.account,'$.email_url',gmail_url(m.account,m.thread_id)) AS value
     FROM mail_review m, json_each(m.lines) j
     WHERE m.account=?1 AND NOT EXISTS(SELECT 1 FROM evidence e
       WHERE e.source IN ('gmail','gmail:'||m.account) AND e.reference=json_extract(j.value,'$.reference'))
@@ -47,11 +47,13 @@ pub fn init(db: &mut Connection) -> Result<()> {
         FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_UTF8,
         |ctx| {
             let account = ctx.get_raw(0).as_str()?;
-            let message = ctx.get_raw(1).as_str()?;
-            let mut url = url::Url::parse("https://mail.google.com/mail/u/").unwrap();
+            let Some(thread) = ctx.get_raw(1).as_str_or_null()? else {
+                return Ok(None);
+            };
+            let mut url = url::Url::parse("https://mail.google.com/mail/").unwrap();
             url.query_pairs_mut().append_pair("authuser", account);
-            url.set_fragment(Some(&format!("all/{message}")));
-            Ok(url.to_string())
+            url.set_fragment(Some(&format!("all/{thread}")));
+            Ok(Some(url.to_string()))
         },
     )?;
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
@@ -73,6 +75,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
     );
     if version < 1 {
         record_evidence(&tx)?;
+    }
+    if version < 2 {
+        tx.execute_batch(
+            "ALTER TABLE mail_review ADD COLUMN thread_id TEXT;
+            PRAGMA user_version=2;",
+        )?;
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS evidence_links(
@@ -421,7 +429,8 @@ pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
     let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'order_id',order_id,
         'order_url',(SELECT l.url FROM evidence e JOIN evidence_links l USING(source,reference)
             WHERE e.item=priced_items.id AND e.source<>'gmail' AND substr(e.source,1,6)<>'gmail:' LIMIT 1),
-        'email_url',(SELECT coalesce(l.url,gmail_url(m.account,m.message)) FROM evidence e
+        'email_url',(SELECT CASE WHEN m.thread_id IS NOT NULL THEN gmail_url(m.account,m.thread_id)
+            WHEN l.url NOT LIKE 'https://mail.google.com/mail/u/?authuser=%#all/%' THEN l.url END FROM evidence e
             LEFT JOIN evidence_links l USING(source,reference)
             LEFT JOIN mail_review m ON e.source='gmail:'||m.account AND m.message=substr(e.reference,1,instr(e.reference,':')-1)
             WHERE e.item=priced_items.id AND (e.source='gmail' OR substr(e.source,1,6)='gmail:') AND (l.url IS NOT NULL OR m.message IS NOT NULL) LIMIT 1),

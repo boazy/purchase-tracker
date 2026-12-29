@@ -61,12 +61,18 @@ fn reviewed_mail_then_store_keeps_review_and_original_price() {
         "m1",
         json!([{"source":"gmail","reference":"m1:0","title":"Anker PowerCore 10000","purchased":"2026-11-04","currency":"JPY","total":"2990.0","quantity":1}]),
     );
+    db.execute(
+        "UPDATE mail_review SET thread_id='thread42' WHERE message='m1'",
+        [],
+    )
+    .unwrap();
     let mut reviewed = pending(&db, "me@example.com");
     assert_eq!(reviewed[0]["source"], "gmail:me@example.com");
     assert_eq!(
         reviewed[0]["email_url"],
-        "https://mail.google.com/mail/u/?authuser=me%40example.com#all/m1"
+        "https://mail.google.com/mail/?authuser=me%40example.com#all/thread42"
     );
+    assert_eq!(reviewed[0]["reference"], "m1:0");
     reviewed[0]["category"] = json!("Other/Miscellaneous");
     assert_eq!(import(&mut db, lines(json!(reviewed)), None).unwrap(), 1);
     assert_eq!(
