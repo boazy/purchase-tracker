@@ -1,13 +1,21 @@
-//! Persistent JSONL RPC worker around an `omp` or `pi` child process.
+//! Persistent JSONL RPC worker around an `omp`, `pi` or `opencode` child
+//! process.
 //!
 //! One child runs for the life of a [`Worker`]. Every [`Worker::ask`] starts a
 //! fresh logical session, sends one prompt, and returns the final assistant
 //! text. The child runs with no tools, extensions, skills, context files or
 //! session storage, inside a private empty working directory, under a minimal
 //! system prompt that treats embedded purchase data as untrusted.
+//!
+//! `omp` and `pi` speak their own RPC modes; `opencode` speaks the Agent Client
+//! Protocol (see the `opencode` submodule).
 
-use std::ffi::OsStr;
+#[path = "opencode.rs"]
+mod opencode;
+
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -59,9 +67,71 @@ impl Default for Limits {
     }
 }
 
+/// RPC dialect of the `omp` and `pi` harnesses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialect {
+    Omp,
+    Pi,
+}
+
+impl Dialect {
+    fn program(self) -> &'static str {
+        match self {
+            Self::Omp => "omp",
+            Self::Pi => "pi",
+        }
+    }
+}
+
+/// Protocol spoken by the child.
+enum Protocol {
+    Jsonl(Dialect),
+    OpenCode(opencode::Session),
+}
+
+/// How to start the child: program, arguments, environment and a private
+/// directory that lives as long as the worker.
+struct Launch {
+    program: OsString,
+    args: Vec<String>,
+    /// Inherited variables to drop before `env` is applied.
+    env_remove: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+    dir: tempfile::TempDir,
+    cwd: PathBuf,
+}
+
+impl Launch {
+    /// A launch whose working directory is a fresh empty private directory.
+    fn plain(program: impl Into<OsString>, args: Vec<String>) -> Result<Self> {
+        let dir = tempfile::tempdir().wrap_err("creating worker directory")?;
+        let cwd = dir.path().to_owned();
+        Ok(Self {
+            program: program.into(),
+            args,
+            env_remove: Vec::new(),
+            env: Vec::new(),
+            dir,
+            cwd,
+        })
+    }
+
+    /// The program with this launch's environment and working directory.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        for key in &self.env_remove {
+            command.env_remove(key);
+        }
+        command
+            .envs(self.env.iter().map(|(key, value)| (key, value)))
+            .current_dir(&self.cwd);
+        command
+    }
+}
+
 /// A persistent RPC child that answers one prompt at a time.
 pub struct Worker {
-    harness: Harness,
+    protocol: Protocol,
     name: String,
     child: Child,
     stdin: Option<ChildStdin>,
@@ -74,8 +144,9 @@ pub struct Worker {
     limits: Limits,
     /// Set once the child is unusable; later asks fail with this reason.
     broken: Option<String>,
-    /// Empty working directory for the child; removed after the child stops.
-    _cwd: tempfile::TempDir,
+    /// Private directory holding the child's working directory (and, for
+    /// opencode, its isolated configuration); removed after the child stops.
+    _dir: tempfile::TempDir,
 }
 
 impl Worker {
@@ -83,24 +154,35 @@ impl Worker {
     /// protocol with commands that make no model calls.
     pub fn start(config: &Config) -> Result<Self> {
         let limits = Limits::default();
-        let name = program_name(config.harness);
+        let dialect = match config.harness {
+            Harness::Omp => Dialect::Omp,
+            Harness::Pi => Dialect::Pi,
+            Harness::OpenCode => {
+                let (session, launch) = opencode::prepare(config.model.as_deref(), limits.help)?;
+                return Self::spawn(
+                    Protocol::OpenCode(session),
+                    opencode::PROGRAM,
+                    launch,
+                    limits,
+                );
+            }
+        };
+        let name = dialect.program();
         let help = run_bounded(Command::new(name).arg("--help"), limits.help)
             .wrap_err_with(|| format!("probing `{name} --help`"))?;
-        let args = launch_args(config.harness, &help, config.model.as_deref())?;
-        Self::spawn(config.harness, name, OsStr::new(name), &args, limits)
+        let args = launch_args(dialect, &help, config.model.as_deref())?;
+        Self::spawn(
+            Protocol::Jsonl(dialect),
+            name,
+            Launch::plain(name, args)?,
+            limits,
+        )
     }
 
-    fn spawn(
-        harness: Harness,
-        name: &str,
-        program: &OsStr,
-        args: &[String],
-        limits: Limits,
-    ) -> Result<Self> {
-        let cwd = tempfile::tempdir().wrap_err("creating worker directory")?;
-        let mut child = Command::new(program)
-            .args(args)
-            .current_dir(cwd.path())
+    fn spawn(protocol: Protocol, name: &str, launch: Launch, limits: Limits) -> Result<Self> {
+        let mut child = launch
+            .command()
+            .args(&launch.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -121,7 +203,7 @@ impl Worker {
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let stderr_reader = spawn_stderr_tail(stderr_pipe, Arc::clone(&stderr));
         let mut worker = Self {
-            harness,
+            protocol,
             name: name.to_owned(),
             child,
             stdin: Some(stdin),
@@ -132,7 +214,7 @@ impl Worker {
             max_command_bytes: None,
             limits,
             broken: None,
-            _cwd: cwd,
+            _dir: launch.dir,
         };
         // On failure, dropping the worker stops the child.
         worker
@@ -169,6 +251,10 @@ impl Worker {
         if prompt.trim().is_empty() {
             return Err(Failure::Turn(eyre!("refusing to send an empty prompt")));
         }
+        let dialect = match &self.protocol {
+            Protocol::Jsonl(dialect) => *dialect,
+            Protocol::OpenCode(_) => return self.acp_ask(prompt),
+        };
         let deadline = Instant::now() + self.limits.ask;
         let data = self
             .request("new_session", deadline)
@@ -189,7 +275,7 @@ impl Worker {
             )));
         }
         self.write_line(&line).map_err(Failure::Fatal)?;
-        let mut turn = Turn::new(self.harness, id);
+        let mut turn = Turn::new(dialect, id);
         loop {
             let frame = self.next_frame(deadline).map_err(Failure::Fatal)?;
             match turn.on_frame(&frame).map_err(Failure::Fatal)? {
@@ -201,8 +287,10 @@ impl Worker {
 
     fn handshake(&mut self) -> Result<()> {
         let deadline = Instant::now() + self.limits.startup;
-        if matches!(self.harness, Harness::Omp) {
-            self.await_ready(deadline)?;
+        match self.protocol {
+            Protocol::OpenCode(_) => return self.acp_handshake(deadline),
+            Protocol::Jsonl(Dialect::Omp) => self.await_ready(deadline)?,
+            Protocol::Jsonl(Dialect::Pi) => {}
         }
         let state = self.request("get_state", deadline)?;
         if !state.get("model").is_some_and(Value::is_object) {
@@ -289,7 +377,11 @@ impl Worker {
                     preview(&frame.to_string())
                 );
             }
-            if let Some(reply) = dialog_reply(&frame) {
+            let reply = match self.protocol {
+                Protocol::Jsonl(_) => dialog_reply(&frame),
+                Protocol::OpenCode(_) => opencode::client_reply(&frame),
+            };
+            if let Some(reply) = reply {
                 self.write_line(&encode(&reply)?)?;
             }
             return Ok(frame);
@@ -481,17 +573,10 @@ fn run_bounded(command: &mut Command, limit: Duration) -> Result<String> {
     Ok(output)
 }
 
-fn program_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Omp => "omp",
-        Harness::Pi => "pi",
-    }
-}
-
 /// Builds RPC launch arguments from flags the installed `--help` documents.
 /// Isolation flags are required; hardening flags are used when present.
-fn launch_args(harness: Harness, help: &str, model: Option<&str>) -> Result<Vec<String>> {
-    let name = program_name(harness);
+fn launch_args(dialect: Dialect, help: &str, model: Option<&str>) -> Result<Vec<String>> {
+    let name = dialect.program();
     let mode = Regex::new(r"(?m)--mode\b.*\brpc\b").expect("valid regex");
     if !mode.is_match(help) {
         bail!("installed {name} does not document `--mode rpc`; upgrade it");
@@ -522,9 +607,9 @@ fn launch_args(harness: Harness, help: &str, model: Option<&str>) -> Result<Vec<
         "--no-themes",
         "--no-approve",
     ];
-    let (required, optional) = match harness {
-        Harness::Omp => (OMP_REQUIRED, OMP_OPTIONAL),
-        Harness::Pi => (PI_REQUIRED, PI_OPTIONAL),
+    let (required, optional) = match dialect {
+        Dialect::Omp => (OMP_REQUIRED, OMP_OPTIONAL),
+        Dialect::Pi => (PI_REQUIRED, PI_OPTIONAL),
     };
     let mut missing: Vec<&str> = required
         .iter()
@@ -550,14 +635,19 @@ fn launch_args(harness: Harness, help: &str, model: Option<&str>) -> Result<Vec<
     args.push("--system-prompt".to_owned());
     args.push(SYSTEM_PROMPT.to_owned());
     if let Some(model) = model {
-        let model = model.trim();
-        if model.is_empty() || model.starts_with('-') {
-            bail!("invalid model {model:?}");
-        }
         args.push("--model".to_owned());
-        args.push(model.to_owned());
+        args.push(checked_model(model)?.to_owned());
     }
     Ok(args)
+}
+
+/// Trims a model override and rejects values that could parse as options.
+fn checked_model(model: &str) -> Result<&str> {
+    let model = model.trim();
+    if model.is_empty() || model.starts_with('-') {
+        bail!("invalid model {model:?}");
+    }
+    Ok(model)
 }
 
 /// Matches `flag` as a whole option name in help text.
@@ -668,7 +758,7 @@ enum Progress {
 /// carrying the prompt id, followed by `session_settled` when that result
 /// reports unsettled background work.
 struct Turn {
-    harness: Harness,
+    dialect: Dialect,
     id: String,
     accepted: bool,
     reply: Option<Reply>,
@@ -679,9 +769,9 @@ struct Turn {
 }
 
 impl Turn {
-    fn new(harness: Harness, id: String) -> Self {
+    fn new(dialect: Dialect, id: String) -> Self {
         Self {
-            harness,
+            dialect,
             id,
             accepted: false,
             reply: None,
@@ -694,7 +784,7 @@ impl Turn {
     /// Consumes one frame. `Err` means the protocol state is unknown.
     fn on_frame(&mut self, frame: &Value) -> Result<Progress> {
         let ours = str_of(frame, "id") == Some(self.id.as_str());
-        match (frame_type(frame), self.harness) {
+        match (frame_type(frame), self.dialect) {
             (Some("response"), _) if ours => return self.on_response(frame),
             (Some("message_end"), _) => {
                 if let Some(reply) = frame.get("message").and_then(Reply::parse) {
@@ -713,7 +803,7 @@ impl Turn {
                 ));
             }
             (Some("rpc_frame_error"), _) => self.note("an event exceeded the RPC transport limit"),
-            (Some("agent_settled"), Harness::Pi) => {
+            (Some("agent_settled"), Dialect::Pi) => {
                 let aborted = frame.get("aborted").and_then(Value::as_bool) == Some(true);
                 self.end = Some(if aborted {
                     End::Aborted
@@ -721,7 +811,7 @@ impl Turn {
                     End::Completed
                 });
             }
-            (Some("prompt_result"), Harness::Omp) if ours => {
+            (Some("prompt_result"), Dialect::Omp) if ours => {
                 self.end = Some(match str_of(frame, "status") {
                     Some("completed") => End::Completed,
                     Some("aborted") => End::Aborted,
@@ -736,7 +826,7 @@ impl Turn {
                 self.awaiting_settle =
                     frame.get("sessionSettled").and_then(Value::as_bool) != Some(true);
             }
-            (Some("session_settled"), Harness::Omp) if self.end.is_some() => {
+            (Some("session_settled"), Dialect::Omp) if self.end.is_some() => {
                 self.awaiting_settle = false
             }
             _ => return Ok(Progress::Pending),
@@ -755,8 +845,8 @@ impl Turn {
             return Ok(Progress::Done(Err(eyre!("prompt rejected: {error}"))));
         }
         let data = frame.get("data").unwrap_or(&Value::Null);
-        match self.harness {
-            Harness::Pi => match str_of(data, "disposition") {
+        match self.dialect {
+            Dialect::Pi => match str_of(data, "disposition") {
                 None | Some("started") => {}
                 Some("handled") => {
                     return Ok(Progress::Done(Err(eyre!(
@@ -767,7 +857,7 @@ impl Turn {
                     bail!("prompt was {other} behind another run; session state is unknown")
                 }
             },
-            Harness::Omp => {
+            Dialect::Omp => {
                 if data.get("agentInvoked").and_then(Value::as_bool) == Some(false) {
                     return Ok(Progress::Done(Err(eyre!(
                         "prompt finished locally without a model turn"
@@ -846,7 +936,7 @@ mod tests {
 
     #[test]
     fn pi_settled_before_response_still_completes() {
-        let mut turn = Turn::new(Harness::Pi, "req-3".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-3".into());
         let result = run(
             &mut turn,
             &[
@@ -862,7 +952,7 @@ mod tests {
 
     #[test]
     fn pi_waits_for_settle_after_agent_end_retry() {
-        let mut turn = Turn::new(Harness::Pi, "req-1".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-1".into());
         let pending = run(
             &mut turn,
             &[
@@ -882,7 +972,7 @@ mod tests {
 
     #[test]
     fn pi_provider_error_reports_message_and_retry_failure() {
-        let mut turn = Turn::new(Harness::Pi, "req-1".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-1".into());
         let error = run(&mut turn, &[
             json!({"id": "req-1", "type": "response", "success": true, "data": {"disposition": "started"}}),
             json!({"type": "auto_retry_end", "success": false, "attempt": 3, "finalError": "overloaded"}),
@@ -900,7 +990,7 @@ mod tests {
 
     #[test]
     fn pi_handled_prompt_and_rejection_are_recoverable_errors() {
-        let mut turn = Turn::new(Harness::Pi, "req-1".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-1".into());
         let handled = run(
             &mut turn,
             &[
@@ -908,7 +998,7 @@ mod tests {
             ],
         );
         assert!(handled.expect("finished").is_err());
-        let mut turn = Turn::new(Harness::Pi, "req-1".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-1".into());
         let rejected = run(
             &mut turn,
             &[json!({"id": "req-1", "type": "response", "success": false, "error": "no model"})],
@@ -920,7 +1010,7 @@ mod tests {
 
     #[test]
     fn pi_queued_prompt_is_a_protocol_error() {
-        let mut turn = Turn::new(Harness::Pi, "req-1".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-1".into());
         let frame = json!({"id": "req-1", "type": "response", "success": true, "data": {"disposition": "queued"}});
         assert!(turn.on_frame(&frame).is_err());
     }
@@ -928,7 +1018,7 @@ mod tests {
     #[test]
     fn pi_truncated_tool_and_empty_replies_fail() {
         for (stop, text) in [("length", "{\"a\":"), ("toolUse", "x"), ("stop", "  \n")] {
-            let mut turn = Turn::new(Harness::Pi, "req-1".into());
+            let mut turn = Turn::new(Dialect::Pi, "req-1".into());
             let result = run(
                 &mut turn,
                 &[
@@ -943,7 +1033,7 @@ mod tests {
 
     #[test]
     fn pi_aborted_settle_fails() {
-        let mut turn = Turn::new(Harness::Pi, "req-1".into());
+        let mut turn = Turn::new(Dialect::Pi, "req-1".into());
         let result = run(
             &mut turn,
             &[
@@ -957,7 +1047,7 @@ mod tests {
 
     #[test]
     fn omp_ignores_stale_results_and_waits_for_session_settled() {
-        let mut turn = Turn::new(Harness::Omp, "req-4".into());
+        let mut turn = Turn::new(Dialect::Omp, "req-4".into());
         let pending = run(
             &mut turn,
             &[
@@ -977,7 +1067,7 @@ mod tests {
 
     #[test]
     fn omp_error_result_uses_structured_message() {
-        let mut turn = Turn::new(Harness::Omp, "req-1".into());
+        let mut turn = Turn::new(Dialect::Omp, "req-1".into());
         let error = run(&mut turn, &[
             json!({"id": "req-1", "type": "response", "success": true, "data": {"agentInvoked": true}}),
             json!({"id": "req-1", "type": "response", "success": false, "error": "late failure"}),
@@ -995,7 +1085,7 @@ mod tests {
 
     #[test]
     fn omp_local_completion_fails() {
-        let mut turn = Turn::new(Harness::Omp, "req-1".into());
+        let mut turn = Turn::new(Dialect::Omp, "req-1".into());
         let result = run(
             &mut turn,
             &[
@@ -1030,14 +1120,14 @@ mod tests {
     fn launch_args_require_whole_isolation_flags() {
         let help = "--mode <mode> text, json, or rpc\n --no-session\n --no-tools-extra\n --no-extensions\n \
                     --no-skills\n --no-context-files\n --system-prompt <text>\n --no-mcp\n";
-        let error = launch_args(Harness::Pi, help, None).expect_err("missing --no-tools");
+        let error = launch_args(Dialect::Pi, help, None).expect_err("missing --no-tools");
         assert!(format!("{error:#}").contains("--no-tools"));
 
         let help = help.replace("--no-tools-extra", "--no-tools, -nt");
-        let args = launch_args(Harness::Pi, &help, Some("sonnet")).expect_err("missing --model");
+        let args = launch_args(Dialect::Pi, &help, Some("sonnet")).expect_err("missing --model");
         assert!(format!("{args:#}").contains("--model"));
 
-        let args = launch_args(Harness::Pi, &help, None).expect("supported");
+        let args = launch_args(Dialect::Pi, &help, None).expect("supported");
         assert!(args.contains(&"--no-tools".to_owned()) && args.contains(&"--no-mcp".to_owned()));
         assert!(!args.contains(&"--no-themes".to_owned()));
         assert_eq!(&args[..2], ["--mode", "rpc"]);
@@ -1045,11 +1135,11 @@ mod tests {
 
     #[test]
     fn launch_args_reject_missing_rpc_mode_and_option_like_models() {
-        assert!(launch_args(Harness::Omp, "--mode=<value> text or json", None).is_err());
+        assert!(launch_args(Dialect::Omp, "--mode=<value> text or json", None).is_err());
         let help = "--mode=<value> rpc\n--no-session --no-tools --no-extensions --no-skills --no-context-files \
                     --no-rules --no-title --system-prompt=<value> --model=<value>";
-        assert!(launch_args(Harness::Omp, help, Some("--no-title")).is_err());
-        assert!(launch_args(Harness::Omp, help, Some("opus")).is_ok());
+        assert!(launch_args(Dialect::Omp, help, Some("--no-title")).is_err());
+        assert!(launch_args(Dialect::Omp, help, Some("opus")).is_ok());
     }
 
     #[test]
@@ -1097,9 +1187,9 @@ mod tests {
             }
         }
 
-        fn fake(harness: Harness, script: &str, limits: Limits) -> Result<Worker> {
-            let args = ["-c".to_owned(), script.to_owned()];
-            Worker::spawn(harness, "fake", OsStr::new("sh"), &args, limits)
+        fn fake(dialect: Dialect, script: &str, limits: Limits) -> Result<Worker> {
+            let launch = Launch::plain("sh", vec!["-c".to_owned(), script.to_owned()])?;
+            Worker::spawn(Protocol::Jsonl(dialect), "fake", launch, limits)
         }
 
         #[test]
@@ -1120,7 +1210,7 @@ echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReas
 echo '{"type":"agent_settled","aborted":false}'
 read -r l; echo 'auth expired' >&2; exit 3
 "#;
-            let mut worker = fake(Harness::Pi, script, limits()).expect("start");
+            let mut worker = fake(Dialect::Pi, script, limits()).expect("start");
             assert_eq!(worker.ask("Extract this").expect("first ask"), "{\"a\":1}");
             assert!(
                 format!(
@@ -1144,7 +1234,7 @@ read -r l; echo 'auth expired' >&2; exit 3
         #[test]
         fn startup_reports_child_exit_with_stderr() {
             let error = fake(
-                Harness::Pi,
+                Dialect::Pi,
                 "echo 'no provider configured' >&2; exit 2",
                 limits(),
             )
@@ -1159,7 +1249,7 @@ read -r l; echo 'auth expired' >&2; exit 3
         #[test]
         fn startup_requires_a_model() {
             let script = r#"read -r l; echo '{"id":"req-1","type":"response","command":"get_state","success":true,"data":{}}'; read -r l"#;
-            let error = fake(Harness::Pi, script, limits())
+            let error = fake(Dialect::Pi, script, limits())
                 .err()
                 .expect("startup fails");
             assert!(format!("{error:#}").contains("no model"), "{error:#}");
@@ -1168,7 +1258,7 @@ read -r l; echo 'auth expired' >&2; exit 3
         #[test]
         fn omp_startup_rejects_unknown_protocol_and_silence() {
             let script = r#"echo '{"type":"ready","protocolVersion":3}'; read -r l"#;
-            let error = fake(Harness::Omp, script, limits())
+            let error = fake(Dialect::Omp, script, limits())
                 .err()
                 .expect("startup fails");
             assert!(
@@ -1182,7 +1272,7 @@ read -r l; echo 'auth expired' >&2; exit 3
                 ..limits()
             };
             let started = Instant::now();
-            let error = fake(Harness::Omp, "exec sleep 30", quick)
+            let error = fake(Dialect::Omp, "exec sleep 30", quick)
                 .err()
                 .expect("startup times out");
             assert!(format!("{error:#}").contains("timed out"), "{error:#}");
@@ -1192,7 +1282,7 @@ read -r l; echo 'auth expired' >&2; exit 3
         #[test]
         fn non_protocol_stdout_is_fatal() {
             let script = r#"read -r l; echo 'Welcome!'; read -r l"#;
-            let error = fake(Harness::Pi, script, limits())
+            let error = fake(Dialect::Pi, script, limits())
                 .err()
                 .expect("startup fails");
             assert!(format!("{error:#}").contains("non-protocol"), "{error:#}");

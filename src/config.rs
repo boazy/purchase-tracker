@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! reporting_currency = "JPY"   # ISO 4217 code
-//! harness = "omp"              # "omp" or "pi"
+//! harness = "omp"              # "omp", "pi" or "opencode"
 //! model = "anthropic/claude-sonnet-4-5"  # omit to use the harness default
 //! store_history = "all"        # days of store order history to import, or "all"
 //! mail_history = 30            # days of mail to scan, or "all"
@@ -97,6 +97,8 @@ pub enum Harness {
     #[default]
     Omp,
     Pi,
+    #[value(name = "opencode")]
+    OpenCode,
 }
 
 impl Harness {
@@ -104,6 +106,7 @@ impl Harness {
         match self {
             Self::Omp => "omp",
             Self::Pi => "pi",
+            Self::OpenCode => "opencode",
         }
     }
 }
@@ -229,12 +232,7 @@ impl Default for Config {
 impl Config {
     /// Loads `$XDG_CONFIG_HOME/purchases/config.toml` (default `~/.config`).
     pub fn load() -> Result<Self> {
-        let dir = xdg_dir(
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-            ".config",
-        )?;
-        Self::load_from(&dir.join(APP_DIR).join(CONFIG_FILE))
+        Self::load_from(&config_home()?.join(APP_DIR).join(CONFIG_FILE))
     }
 
     /// Loads a config file; a missing file yields the defaults.
@@ -311,6 +309,15 @@ impl Config {
         }
         text.into_owned()
     }
+}
+
+/// `$XDG_CONFIG_HOME` (default `~/.config`).
+pub fn config_home() -> Result<PathBuf> {
+    xdg_dir(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+        ".config",
+    )
 }
 
 /// `$XDG_DATA_HOME/purchases` (default `~/.local/share/purchases`).
@@ -506,7 +513,7 @@ mod tests {
         let config = Config::from_toml(
             r#"
             reporting_currency = "eur"
-            harness = "pi"
+            harness = "opencode"
             model = "openai/gpt-5"
             store_history = 365
             mail_history = "ALL"
@@ -514,7 +521,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.reporting_currency.to_string(), "EUR");
-        assert_eq!(config.harness, Harness::Pi);
+        assert_eq!(config.harness, Harness::OpenCode);
         assert_eq!(config.model.as_deref(), Some("openai/gpt-5"));
         assert_eq!(
             config.cutoff(false, today()).unwrap(),

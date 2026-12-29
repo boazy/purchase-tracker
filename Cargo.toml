@@ -7,6 +7,7 @@ edition = "2024"
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 eyre = "0.6"
+getrandom = {version = "0.4", features = ["std"]}
 jiff = { version = "0.2", features = ["serde"] }
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled", "functions"] }
