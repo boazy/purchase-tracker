@@ -1,8 +1,11 @@
+mod browser;
 mod config;
 mod enrich;
 mod ledger;
 mod mail;
 mod rpc;
+mod schedule;
+mod sync;
 mod taxonomy;
 
 use clap::{Parser, Subcommand};
@@ -12,7 +15,7 @@ use rusqlite::Connection;
 use rust_decimal::Decimal;
 use std::{fs, path::PathBuf};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ItemId(i64);
 
 #[derive(Parser)]
@@ -24,6 +27,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install the pinned Playwright runtime under XDG data (requires npm and Google Chrome)
+    BrowserInstall,
+    /// Manage isolated store profiles and scheduled mail opt-ins
+    #[command(subcommand)]
+    Account(sync::Accounts),
+    /// Refresh one store or all registered sources
+    Sync(sync::Sync),
+    /// Manage daily sync via launchd or systemd
+    Schedule(schedule::Schedule),
+    /// Check live gog access without sending mail to an LLM or saving messages
+    MailProbe {
+        #[arg(long)]
+        account: String,
+    },
     /// Analyze a bounded search result with the configured LLM
     Ask {
         question: String,
@@ -81,6 +98,11 @@ fn parse_rate(input: &str) -> Result<(Currency, Decimal)> {
 fn main() -> Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
+    match cli.command {
+        Command::Schedule(args) => return schedule::run(args),
+        Command::MailProbe { account } => return mail::probe(&account),
+        _ => {}
+    }
     let cfg = Config::load()?;
     let dir = config::data_dir()?;
     fs::create_dir_all(&dir)?;
@@ -89,9 +111,17 @@ fn main() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
+    if matches!(cli.command, Command::BrowserInstall) {
+        return browser::install(&dir);
+    }
     let mut db = Connection::open(dir.join("purchases.db"))?;
     ledger::init(&mut db)?;
     match cli.command {
+        Command::Account(action) => sync::accounts(&db, &dir, action)?,
+        Command::Sync(args) => sync::run(&mut db, &cfg, &dir, args)?,
+        Command::BrowserInstall | Command::Schedule(_) | Command::MailProbe { .. } => {
+            unreachable!()
+        }
         Command::Ask {
             question,
             search,
