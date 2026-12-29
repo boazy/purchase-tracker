@@ -22,9 +22,22 @@ pub fn analyze(
         let fields = item.as_object_mut().expect("search returns an object");
         fields.retain(|key, v| {
             !v.is_null()
-                && !matches!(
+                && matches!(
                     key.as_str(),
-                    "reference" | "source" | "seller" | "id" | "classified_by"
+                    "title"
+                        | "purchased"
+                        | "quantity"
+                        | "total"
+                        | "currency"
+                        | "tax"
+                        | "shipping"
+                        | "discount"
+                        | "status"
+                        | "delivered"
+                        | "english"
+                        | "maker"
+                        | "model"
+                        | "category"
                 )
         });
         for field in fields.values_mut() {

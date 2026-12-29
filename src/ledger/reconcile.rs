@@ -1,0 +1,329 @@
+//! Pairs a Gmail line with the store line describing the same purchase.
+//!
+//! Only items backed by a single observation take part, and a pair is merged only when each side
+//! is the other's sole best candidate, so identical repeat purchases stay separate rather than
+//! being paired arbitrarily. Matching depends on the stored set, not on arrival order.
+
+use super::normalize;
+use crate::ItemId;
+use eyre::Result;
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+use rust_decimal::Decimal;
+use unicode_normalization::UnicodeNormalization;
+
+/// Days a receipt date may differ from the store's order date (time zones, late receipts).
+const DATE_WINDOW: &str = "2 days";
+
+const UNMERGED: &str = "SELECT i.id, max(e.source='gmail' OR substr(e.source,1,6)='gmail:'), i.title, i.total, i.order_id
+    FROM items i JOIN evidence e ON e.item=i.id";
+
+struct Line {
+    id: ItemId,
+    mail: bool,
+    title: Title,
+    total: Decimal,
+    order: Option<OrderKey>,
+}
+
+/// Normalized order number. Only long, varied numbers identify an order across sources;
+/// short merchant-local ones such as `#1001` repeat across shops.
+struct OrderKey {
+    key: String,
+    strong: bool,
+}
+
+impl OrderKey {
+    fn new(order: &str) -> Option<Self> {
+        let key: String = order
+            .nfkc()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_uppercase)
+            .collect();
+        if key.is_empty() {
+            return None;
+        }
+        let mut distinct: Vec<char> = key.chars().collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let strong = key.chars().count() >= 8
+            && distinct.len() >= 4
+            && key.chars().any(|c| c.is_ascii_digit());
+        Some(Self { key, strong })
+    }
+}
+
+impl Line {
+    fn read(row: &Row) -> rusqlite::Result<(i64, bool, String, String, Option<String>)> {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        ))
+    }
+
+    fn new(
+        (id, mail, title, total, order): (i64, bool, String, String, Option<String>),
+    ) -> Result<Self> {
+        Ok(Self {
+            id: ItemId(id),
+            mail,
+            title: Title::new(&title),
+            total: total.parse()?,
+            order: order.as_deref().and_then(OrderKey::new),
+        })
+    }
+
+    /// An item still backed by exactly one observation.
+    fn load(tx: &Transaction, id: ItemId) -> Result<Option<Self>> {
+        tx.prepare_cached(&format!(
+            "{UNMERGED} WHERE i.id=? GROUP BY i.id HAVING count(*)=1"
+        ))?
+        .query_row([id.0], Self::read)
+        .optional()?
+        .map(Self::new)
+        .transpose()
+    }
+
+    /// Strength of the evidence that both lines describe one purchase; currency, quantity and the
+    /// date window are already required by the candidate query.
+    fn tier(&self, other: &Self) -> Option<Tier> {
+        if self.total != other.total {
+            return None;
+        }
+        // Differing numbers rule a pair out; equal ones count only when distinctive.
+        let same_order = match (&self.order, &other.order) {
+            (Some(a), Some(b)) if a.key != b.key => return None,
+            (Some(a), Some(_)) => a.strong,
+            _ => false,
+        };
+        match (self.title.similar(&other.title), same_order) {
+            (true, true) => Some(Tier::TitleAndOrder),
+            (true, false) => Some(Tier::Title),
+            (false, true) => Some(Tier::Order),
+            (false, false) => None,
+        }
+    }
+
+    /// Unmerged lines of the other kind that may describe the same purchase.
+    fn candidates(&self, tx: &Transaction) -> Result<Vec<(Tier, Self)>> {
+        let mut stmt = tx.prepare_cached(&format!(
+            "{UNMERGED} WHERE i.id<>?1 AND (i.currency,i.quantity)=(SELECT currency,quantity FROM items WHERE id=?1)
+              AND i.purchased BETWEEN (SELECT date(purchased,'-'||?3) FROM items WHERE id=?1) AND (SELECT date(purchased,'+'||?3) FROM items WHERE id=?1)
+            GROUP BY i.id HAVING count(*)=1 AND max(e.source='gmail' OR substr(e.source,1,6)='gmail:')=?2 ORDER BY i.id"
+        ))?;
+        let mut found = Vec::new();
+        for row in stmt.query_map(params![self.id.0, !self.mail, DATE_WINDOW], Self::read)? {
+            let other = Self::new(row?)?;
+            if let Some(tier) = self.tier(&other) {
+                found.push((tier, other));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Candidates that share the strongest tier with this line.
+    fn best(&self, tx: &Transaction) -> Result<Option<(Tier, Vec<Self>)>> {
+        let mut best = None::<(Tier, Vec<Self>)>;
+        for (tier, other) in self.candidates(tx)? {
+            match &mut best {
+                Some((top, lines)) if *top == tier => lines.push(other),
+                Some((top, _)) if *top > tier => {}
+                _ => best = Some((tier, vec![other])),
+            }
+        }
+        Ok(best)
+    }
+
+    /// The counterpart when each line is the other's only best candidate.
+    fn partner(&self, tx: &Transaction) -> Result<Option<Self>> {
+        let Some((tier, mut lines)) = self.best(tx)? else {
+            return Ok(None);
+        };
+        if lines.len() != 1 {
+            return Ok(None);
+        }
+        let other = lines.pop().expect("one candidate");
+        Ok(match other.best(tx)? {
+            Some((back, lines))
+                if back == tier && lines.len() == 1 && lines[0].id.0 == self.id.0 =>
+            {
+                Some(other)
+            }
+            _ => None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    Order,
+    Title,
+    TitleAndOrder,
+}
+
+/// Title reduced to letters and digits, with its sorted distinct character bigrams.
+struct Title {
+    compact: String,
+    grams: Vec<(char, char)>,
+}
+
+impl Title {
+    fn new(title: &str) -> Self {
+        let compact: String = normalize(title)
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        let chars: Vec<char> = compact.chars().collect();
+        let mut grams: Vec<_> = chars.windows(2).map(|w| (w[0], w[1])).collect();
+        grams.sort_unstable();
+        grams.dedup();
+        Self { compact, grams }
+    }
+
+    /// Equal, or the shorter title's bigrams mostly occur in the longer one, which accepts
+    /// truncated or lightly reworded receipt titles but rejects short generic ones.
+    fn similar(&self, other: &Self) -> bool {
+        if self.compact == other.compact {
+            return !self.compact.is_empty();
+        }
+        let (small, large) = if self.grams.len() <= other.grams.len() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        if small.grams.len() < 3 {
+            return false;
+        }
+        let shared = small
+            .grams
+            .iter()
+            .filter(|g| large.grams.binary_search(g).is_ok())
+            .count();
+        shared * 5 >= small.grams.len() * 4
+    }
+}
+
+/// Merges unambiguous Gmail/store pairs involving `seeds`, repeating while merges remove
+/// competing candidates. Returns the number of merges.
+pub(super) fn run(tx: &Transaction, seeds: &[ItemId]) -> Result<usize> {
+    let mut pending: Vec<i64> = seeds.iter().map(|s| s.0).collect();
+    pending.sort_unstable();
+    pending.dedup();
+    let mut merged = 0;
+    loop {
+        let before = merged;
+        let mut index = 0;
+        while index < pending.len() {
+            let Some(line) = Line::load(tx, ItemId(pending[index]))? else {
+                pending.swap_remove(index);
+                continue;
+            };
+            if let Some(other) = line.partner(tx)? {
+                // Lines that competed for either side may become unambiguous after this merge.
+                let mut rivals = line.candidates(tx)?;
+                rivals.extend(other.candidates(tx)?);
+                merge(tx, &line, &other)?;
+                merged += 1;
+                pending.swap_remove(index);
+                for (_, rival) in rivals {
+                    if rival.id.0 != line.id.0
+                        && rival.id.0 != other.id.0
+                        && !pending.contains(&rival.id.0)
+                    {
+                        pending.push(rival.id.0);
+                    }
+                }
+            } else {
+                index += 1;
+            }
+        }
+        if merged == before {
+            return Ok(merged);
+        }
+    }
+}
+
+struct Details {
+    purchased: String,
+    order_id: Option<String>,
+    seller: Option<String>,
+    tax: Option<String>,
+    shipping: Option<String>,
+    discount: Option<String>,
+    status: Option<String>,
+    delivered: Option<String>,
+    english: Option<String>,
+    maker: Option<String>,
+    model: Option<String>,
+    category: Option<String>,
+    classified_by: Option<String>,
+}
+
+impl Details {
+    fn load(tx: &Transaction, id: ItemId) -> Result<Self> {
+        Ok(tx.prepare_cached("SELECT purchased,order_id,seller,tax,shipping,discount,status,delivered,english,maker,model,category,classified_by FROM items WHERE id=?")?
+            .query_row([id.0], |r| Ok(Self {
+                purchased: r.get(0)?, order_id: r.get(1)?, seller: r.get(2)?, tax: r.get(3)?,
+                shipping: r.get(4)?, discount: r.get(5)?, status: r.get(6)?, delivered: r.get(7)?,
+                english: r.get(8)?, maker: r.get(9)?, model: r.get(10)?, category: r.get(11)?,
+                classified_by: r.get(12)?,
+            }))?)
+    }
+
+    /// Reviewed (imported or rule-based) categories outrank model guesses.
+    fn review_rank(&self) -> u8 {
+        match (&self.category, self.classified_by.as_deref()) {
+            (None, _) => 0,
+            (Some(_), Some("llm")) => 1,
+            (Some(_), _) => 2,
+        }
+    }
+}
+
+/// Keeps the older item with its title, original price and quantity. The store supplies the order
+/// date and order details; the better classification and existing enrichment survive.
+fn merge(tx: &Transaction, a: &Line, b: &Line) -> Result<()> {
+    let (keep, drop) = if a.id.0 < b.id.0 { (a, b) } else { (b, a) };
+    let kept = Details::load(tx, keep.id)?;
+    let dropped = Details::load(tx, drop.id)?;
+    let (store, mail) = if keep.mail {
+        (&dropped, &kept)
+    } else {
+        (&kept, &dropped)
+    };
+    let enriched = if kept.english.is_some() {
+        &kept
+    } else {
+        &dropped
+    };
+    let classified = if dropped.review_rank() > kept.review_rank() {
+        &dropped
+    } else {
+        &kept
+    };
+    let pick = |f: fn(&Details) -> &Option<String>| f(store).as_ref().or(f(mail).as_ref());
+    tx.prepare_cached("UPDATE evidence SET item=? WHERE item=?")?
+        .execute([keep.id.0, drop.id.0])?;
+    tx.prepare_cached("DELETE FROM items WHERE id=?")?
+        .execute([drop.id.0])?;
+    tx.prepare_cached("UPDATE items SET purchased=?,order_id=?,seller=?,tax=?,shipping=?,discount=?,status=?,delivered=?,english=?,maker=?,model=?,category=?,classified_by=? WHERE id=?")?
+        .execute(params![
+            store.purchased,
+            pick(|d| &d.order_id),
+            pick(|d| &d.seller),
+            pick(|d| &d.tax),
+            pick(|d| &d.shipping),
+            pick(|d| &d.discount),
+            pick(|d| &d.status),
+            pick(|d| &d.delivered),
+            enriched.english,
+            enriched.maker,
+            enriched.model,
+            classified.category,
+            classified.classified_by,
+            keep.id.0,
+        ])?;
+    Ok(())
+}
