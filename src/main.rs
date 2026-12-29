@@ -1,0 +1,114 @@
+mod config;
+mod ledger;
+mod taxonomy;
+
+use clap::{Parser, Subcommand};
+use config::{Config, Currency};
+use eyre::{Result, ensure, eyre};
+use rusqlite::Connection;
+use rust_decimal::Decimal;
+use std::{fs, path::PathBuf};
+
+#[derive(Clone, Copy)]
+struct ItemId(i64);
+
+#[derive(Parser)]
+#[command(version, about = "Search and classify a local purchase ledger")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Import a JSON array of purchase lines, ignoring previously seen references
+    Import { file: PathBuf },
+    /// Print matching purchases as JSON lines (omit term to list all)
+    Search {
+        #[arg(default_value = "")]
+        term: String,
+    },
+    /// Sum original currencies and convert with explicit rates, e.g. --rate USD=150
+    Report {
+        #[arg(long,value_parser=parse_rate)]
+        rate: Vec<(Currency, Decimal)>,
+    },
+    /// Export the active hierarchy, one path per line
+    Categories,
+    /// Preview first-match JSON rules and optionally replace the hierarchy
+    Reclassify {
+        rules: PathBuf,
+        #[arg(long)]
+        taxonomy: Option<PathBuf>,
+        /// Commit changes in one transaction instead of previewing
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+fn parse_rate(input: &str) -> Result<(Currency, Decimal)> {
+    let (code, rate) = input
+        .split_once('=')
+        .ok_or_else(|| eyre!("expected CODE=RATE"))?;
+    let value = rate.parse()?;
+    ensure!(value > Decimal::ZERO, "rate must be positive");
+    Ok((code.parse()?, value))
+}
+
+fn main() -> Result<()> {
+    color_eyre::install()?;
+    let cli = Cli::parse();
+    let cfg = Config::load()?;
+    let dir = config::data_dir()?;
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let mut db = Connection::open(dir.join("purchases.db"))?;
+    ledger::init(&mut db)?;
+    match cli.command {
+        Command::Import { file } => {
+            let lines = serde_json::from_reader(fs::File::open(file)?)?;
+            let cutoff = cfg.cutoff(false, jiff::Zoned::now().date())?;
+            println!("{} lines imported", ledger::import(&mut db, lines, cutoff)?);
+        }
+        Command::Search { term } => {
+            for row in ledger::search(&db, &term)? {
+                println!("{row}");
+            }
+        }
+        Command::Report { rate } => {
+            let total = ledger::report(&db, &cfg.reporting_currency, &rate)?;
+            println!("Total: {} {total}", cfg.reporting_currency);
+        }
+        Command::Categories => {
+            for node in taxonomy::load(&db)? {
+                println!("{}", node.path());
+            }
+        }
+        Command::Reclassify {
+            rules,
+            taxonomy,
+            apply,
+        } => {
+            let tree = taxonomy
+                .map(fs::read_to_string)
+                .transpose()?
+                .as_deref()
+                .map(taxonomy::parse)
+                .transpose()?;
+            let count = taxonomy::reclassify(&mut db, &fs::read_to_string(rules)?, tree, apply)?;
+            println!(
+                "{count} items {}",
+                if apply {
+                    "changed"
+                } else {
+                    "would change (preview)"
+                }
+            );
+        }
+    }
+    Ok(())
+}
