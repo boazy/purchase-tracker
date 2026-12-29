@@ -34,6 +34,24 @@ impl FromStr for Account {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ProfileId(String);
+impl ProfileId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl FromStr for ProfileId {
+    type Err = eyre::Report;
+    fn from_str(value: &str) -> Result<Self> {
+        ensure!(
+            !value.trim().is_empty() && !value.contains(char::is_control),
+            "expected a browser profile ID"
+        );
+        Ok(Self(value.to_owned()))
+    }
+}
+
 #[derive(Args)]
 pub struct Target {
     /// amazon.co.jp, amazon.com, rakuten, yahoo, mercari, aliexpress, or a Shopify account URL
@@ -45,6 +63,28 @@ pub struct Target {
 
 #[derive(Subcommand)]
 pub enum Accounts {
+    /// Copy a selected desktop profile into Ego Browser. This may include more than store cookies.
+    ImportBrowser {
+        /// Source browser (e.g. chrome, firefox, brave, vivaldi or edge)
+        #[arg(long)]
+        browser: String,
+        /// Source directory name from `ego-browser import list`, e.g. Default
+        #[arg(long)]
+        profile: String,
+        /// Consent to a browser-managed profile copy, including unrelated browsing data
+        #[arg(long, required = true)]
+        allow_profile_import: bool,
+    },
+    /// Show Ego Browser profile IDs available for store sync
+    Profiles,
+    /// Bind this store to an imported Ego profile. Sync uses it in place, without a cookie file.
+    UseProfile {
+        #[command(flatten)]
+        target: Target,
+        /// ID from `purchases account profiles`
+        #[arg(long)]
+        profile: ProfileId,
+    },
     /// Open a dedicated browser for interactive sign-in, then register this store
     Login {
         #[command(flatten)]
@@ -57,7 +97,7 @@ pub enum Accounts {
     AddMail { account: String },
     /// Stop scheduled Gmail scans without deleting reviewed purchases
     RemoveMail { account: String },
-    /// Unregister a store and remove its local session, preserving purchases
+    /// Unregister a store and remove its local session. Does not delete external Ego profiles.
     Logout {
         #[command(flatten)]
         target: Target,
@@ -89,6 +129,7 @@ fn lock(db: &Connection, dir: &Path) -> Result<fs::File> {
     file.try_lock()
         .wrap_err("another account operation or sync is running")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS stores(source TEXT PRIMARY KEY,store TEXT NOT NULL,account TEXT NOT NULL,last_scan TEXT,history TEXT);
+        CREATE TABLE IF NOT EXISTS browser_profiles(source TEXT PRIMARY KEY REFERENCES stores(source) ON DELETE CASCADE,profile TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS mail_accounts(account TEXT PRIMARY KEY);")?;
     Ok(file)
 }
@@ -105,6 +146,36 @@ impl Target {
 pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
     let _guard = lock(db, dir)?;
     match action {
+        Accounts::ImportBrowser {
+            browser,
+            profile,
+            allow_profile_import,
+        } => {
+            ensure!(
+                allow_profile_import,
+                "profile import requires explicit consent"
+            );
+            crate::native::import(&browser, &profile)?;
+        }
+        Accounts::Profiles => crate::native::profiles()?,
+        Accounts::UseProfile { target, profile } => {
+            let (_, source, _) = target.resolve(dir)?;
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO stores(source,store,account) VALUES(?,?,?)",
+                params![source.as_str(), target.store, target.account.0],
+            )?;
+            tx.execute(
+                "INSERT INTO browser_profiles VALUES(?,?)",
+                params![source.as_str(), profile.as_str()],
+            )?;
+            tx.commit()?;
+            println!(
+                "Registered {} with Ego profile {}. Run sync to check access.",
+                source.as_str(),
+                profile.as_str()
+            );
+        }
         Accounts::Login { target, cookies } => {
             let (store, source, profile) = target.resolve(dir)?;
             browser::run(
@@ -165,11 +236,11 @@ fn store_sync(
 ) -> Result<()> {
     let (store, source, profile) = target.resolve(dir)?;
     let today = Zoned::now().date();
-    let (last, history): (Option<String>, Option<String>) = db
+    let (last, history, imported): (Option<String>, Option<String>,Option<String>) = db
         .query_row(
-            "SELECT last_scan,history FROM stores WHERE source=? AND store=?",
+            "SELECT last_scan,history,profile FROM stores LEFT JOIN browser_profiles USING(source) WHERE source=? AND store=?",
             params![source.as_str(), target.store],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .wrap_err("register the store with `purchases account login` first")?;
     let policy = format!("{:?}", cfg.store_history);
@@ -179,7 +250,10 @@ fn store_sync(
         last.map(|s| s.parse()).transpose()?
     };
     let since = window(cfg.cutoff(false, today)?, last)?;
-    let lines = browser::run(dir, &store, &profile, &source, since, false, None)?;
+    let lines = match imported {
+        Some(id) => browser::imported(&store, &source, &id.parse()?, since)?,
+        None => browser::run(dir, &store, &profile, &source, since, false, None)?,
+    };
     let changed = ledger::import_store(db, lines, since)?;
     // A crash here only replays idempotent evidence. Never move the checkpoint ahead of the ledger.
     db.execute(

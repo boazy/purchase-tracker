@@ -3,6 +3,7 @@ mod config;
 mod enrich;
 mod ledger;
 mod mail;
+mod native;
 mod rates;
 mod rpc;
 mod schedule;

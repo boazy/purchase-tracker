@@ -233,13 +233,27 @@ pub fn run(
         .stdout
         .split(|b| *b == b'\n')
         .filter(|l| !l.is_empty())
-        .map(|line| {
-            let mut record: serde_json::Value = serde_json::from_slice(line)?;
-            let fields = record
-                .as_object_mut()
-                .ok_or_else(|| eyre!("invalid order record"))?;
-            fields.insert("source".into(), source.as_str().into());
-            serde_json::from_value(record).wrap_err("invalid purchase line from store")
-        })
+        .map(|line| purchase(serde_json::from_slice(line)?, source))
         .collect()
+}
+
+pub fn imported(
+    store: &Store,
+    source: &StoreAccount,
+    profile: &crate::sync::ProfileId,
+    since: Option<Date>,
+) -> Result<Vec<Purchase>> {
+    let options = json!({"start":store.start.as_str(),"hosts":store.hosts,"since":since});
+    crate::native::run(profile.as_str(), &options, store.script, store.adapter)?
+        .into_iter()
+        .map(|row| purchase(row, source))
+        .collect()
+}
+
+fn purchase(mut record: serde_json::Value, source: &StoreAccount) -> Result<Purchase> {
+    let fields = record
+        .as_object_mut()
+        .ok_or_else(|| eyre!("invalid order record"))?;
+    fields.insert("source".into(), source.as_str().into());
+    serde_json::from_value(record).wrap_err("invalid purchase line from store")
 }
