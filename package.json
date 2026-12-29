@@ -1,0 +1,7 @@
+{
+  "name": "purchases-browser",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "dependencies": { "playwright-core": "1.66.1" },
+  "scripts": { "test": "node --test tests/*.test.cjs" }
+}
