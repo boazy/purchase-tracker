@@ -161,7 +161,7 @@ test('Amazon Japan: years, pagination, cutoff, archived orders, and details', as
   assert.deepEqual(emitted, [
     { reference: '249-1111111-1111111:B0AAAAAAA1', title: 'USB-C ケーブル 2m', purchased: '2024-11-20', currency: 'JPY', total: '2560', quantity: 2, order_id: '249-1111111-1111111', seller: 'Amazon.co.jp', status: 'delivered', delivered: '2024-11-22' },
     { reference: '249-1111111-1111111:B0AAAAAAA2', title: 'モバイルバッテリー', purchased: '2024-11-20', currency: 'JPY', total: '3980', quantity: 1, order_id: '249-1111111-1111111', seller: 'アンカー・ジャパン', status: 'delivered', delivered: '2024-11-22' },
-    { reference: '249-2222222-2222222:B0BBBBBBB1', title: 'コーヒー豆 500g', purchased: '2024-03-05', currency: 'JPY', total: '2500', quantity: 1, order_id: '249-2222222-2222222', seller: '珈琲問屋', status: 'delivered', delivered: '2024-03-07', shipping: '410', discount: '200' },
+    { reference: '249-2222222-2222222:B0BBBBBBB1', title: 'コーヒー豆 500g', purchased: '2024-03-05', currency: 'JPY', total: '2500', quantity: 1, order_id: '249-2222222-2222222', seller: '珈琲問屋', status: 'delivered', delivered: '2024-03-07', shipping: '410', discount: '200', paid: '2610' },
     { reference: '249-3333333-3333333:B0CCCCCCC1', title: 'キャンセルした商品', purchased: '2024-01-10', currency: 'JPY', total: '1000', quantity: 1, order_id: '249-3333333-3333333', status: 'cancelled' },
     { reference: '249-4444444-4444444:B0DDDDDDD1', title: '年末の買い物', purchased: '2023-12-30', currency: 'JPY', total: '980', quantity: 1, order_id: '249-4444444-4444444', status: 'delivered', delivered: '2024-01-02' },
     { reference: '249-7777777-7777777:B0FFFFFFF1', title: 'アーカイブ済みの商品', purchased: '2023-07-01', currency: 'JPY', total: '1500', quantity: 1, order_id: '249-7777777-7777777' },
@@ -226,7 +226,7 @@ test('Amazon.com: legacy order details and digital order summaries', async () =>
   assert.deepEqual(emitted, [
     { reference: 'D01-7654321-1234567:B07VRS84D1', title: 'The Pragmatic Programmer', purchased: '2024-04-02', currency: 'USD', total: '9.99', quantity: 1, order_id: 'D01-7654321-1234567', seller: 'Amazon.com Services LLC' },
     { reference: 'D01-7654321-1234567:line-2', title: 'A Short Story Collection', purchased: '2024-04-02', currency: 'USD', total: '2.49', quantity: 1, order_id: 'D01-7654321-1234567', seller: 'Amazon.com Services LLC' },
-    { reference: '112-1234567-7654321:B0US000001', title: 'AA Batteries, 24 Count', purchased: '2024-03-05', currency: 'USD', total: '38.97', quantity: 3, order_id: '112-1234567-7654321', seller: 'Battery Depot', status: 'delivered', delivered: '2024-03-08', tax: '3.12', shipping: '5.99', discount: '5.99' },
+    { reference: '112-1234567-7654321:B0US000001', title: 'AA Batteries, 24 Count', purchased: '2024-03-05', currency: 'USD', total: '38.97', quantity: 3, order_id: '112-1234567-7654321', seller: 'Battery Depot', status: 'delivered', delivered: '2024-03-08', tax: '3.12', shipping: '5.99', discount: '5.99', paid: '42.09' },
   ]);
 });
 

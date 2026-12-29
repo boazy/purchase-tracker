@@ -84,6 +84,21 @@ fn reviewed_mail_survives_a_short_store_window() {
 }
 
 #[test]
+fn cancelled_amazon_order_does_not_inflate_merchandise_or_payments() {
+    let app = App(tempfile::tempdir().unwrap());
+    app.write("orders.json",r#"[
+        {"source":"amazon.co.jp:default","reference":"249-3333333-3333333:B0CCCCCCC1","title":"キャンセルした商品","purchased":"2024-01-10","currency":"JPY","total":"1000","status":"cancelled"},
+        {"source":"amazon.co.jp:default","reference":"249-2222222-2222222:B0BBBBBBB1","title":"コーヒー豆 500g","purchased":"2024-03-05","currency":"JPY","total":"2500","shipping":"410","discount":"200","paid":"2610"},
+        {"source":"mercari:default","reference":"m10000000001","title":"イヤホン","purchased":"2026-12-20","currency":"JPY","total":"1500","fee":"100","paid":"1400"}
+    ]"#);
+    app.ok(&["import", "orders.json"]);
+    assert!(app.ok(&["search", "キャンセル"]).contains("1000"));
+    assert!(app.ok(&["report"]).contains("Total: JPY 4000"));
+    assert!(app.ok(&["report", "--paid"]).contains("Total: JPY 4010"));
+    assert!(!App::seed().run(&["report", "--paid"]).status.success());
+}
+
+#[test]
 fn migration_is_atomic_and_matches_original_paths_once() {
     let app = App::seed();
     app.write("tree", "New/Miscellaneous\nNew/Uncategorized\nPower");

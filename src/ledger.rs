@@ -61,6 +61,18 @@ pub fn init(db: &mut Connection) -> Result<()> {
     if version < 1 {
         record_evidence(&tx)?;
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS charges(
+        source TEXT NOT NULL, reference TEXT NOT NULL, paid TEXT, fee TEXT,
+        PRIMARY KEY(source,reference),
+        FOREIGN KEY(source,reference) REFERENCES evidence(source,reference)
+        ON UPDATE CASCADE ON DELETE CASCADE) WITHOUT ROWID;
+        CREATE VIEW IF NOT EXISTS priced_items AS SELECT i.*, c.paid, c.fee
+        FROM items i LEFT JOIN charges c ON (c.source,c.reference)=(
+            SELECT e.source,e.reference FROM evidence e JOIN charges p USING(source,reference)
+            WHERE e.item=i.id AND e.currency=i.currency
+            ORDER BY (e.source='gmail' OR substr(e.source,1,6)='gmail:') LIMIT 1);",
+    )?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM categories)", [], |r| {
         r.get::<_, bool>(0)
     })? {
@@ -162,6 +174,10 @@ pub struct Purchase {
     currency: String,
     #[serde(with = "rust_decimal::serde::str")]
     total: Decimal,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    paid: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    fee: Option<Decimal>,
     #[serde(default = "one")]
     quantity: u32,
     seller: Option<String>,
@@ -261,13 +277,18 @@ fn ingest(
             .query_row(params![line.source.0, line.reference.0], |r| r.get(0))
             .optional()?
             .map(ItemId);
+        let charges_changed = if known.is_some() && refresh {
+            record_charges(&tx, line)?
+        } else {
+            false
+        };
         match known {
             None => {
                 touched.push(insert(&tx, &observed)?);
                 count += 1;
             }
             Some(item) if refresh => {
-                if update(&tx, item, &observed)? {
+                if update(&tx, item, &observed)? || charges_changed {
                     touched.push(item);
                     count += 1;
                 }
@@ -291,7 +312,30 @@ fn insert(tx: &Transaction, o: &Observed) -> Result<ItemId> {
     tx.prepare_cached("INSERT INTO evidence(source,reference,item,order_id,title,purchased,currency,total,quantity,seller,tax,shipping,discount,status,delivered)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?
         .execute(params![line.source.0,line.reference.0,item.0,order_id,line.title,o.purchased,o.currency,o.total,line.quantity,line.seller,o.tax,o.shipping,o.discount,line.status,o.delivered])?;
+    record_charges(tx, line)?;
     Ok(item)
+}
+
+// Never infer a payment from listed price components: tax may be inclusive,
+// and an order may be partly paid with points or gift credit.
+fn record_charges(tx: &Transaction, line: &Purchase) -> Result<bool> {
+    if line.paid.is_none() && line.fee.is_none() {
+        return Ok(false);
+    }
+    Ok(tx
+        .prepare_cached(
+            "INSERT INTO charges(source,reference,paid,fee) VALUES(?,?,?,?)
+        ON CONFLICT(source,reference) DO UPDATE SET
+          paid=coalesce(excluded.paid,paid),fee=coalesce(excluded.fee,fee)
+        WHERE (paid,fee) IS NOT (coalesce(excluded.paid,paid),coalesce(excluded.fee,fee))",
+        )?
+        .execute(params![
+            line.source.0,
+            line.reference.0,
+            line.paid.map(|a| a.to_string()),
+            line.fee.map(|a| a.to_string())
+        ])?
+        > 0)
 }
 
 /// Records the latest store observation. The item keeps its title, date, original price and
@@ -321,7 +365,7 @@ pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
             format!("\"{}\"", text.replace('"', "\"\"")),
         )
     };
-    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'order_id',order_id,'purchased',purchased,'quantity',quantity,'total',total,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM items JOIN search ON search.rowid=items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
+    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'order_id',order_id,'purchased',purchased,'quantity',quantity,'total',total,'paid',paid,'fee',fee,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM priced_items JOIN search ON search.rowid=priced_items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
     Ok(stmt
         .query_map(params![value, limit], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -331,14 +375,22 @@ pub fn report(
     db: &Connection,
     reporting: &Currency,
     rates: &[(Currency, Decimal)],
+    paid: bool,
 ) -> Result<Decimal> {
     let mut totals = BTreeMap::<String, Decimal>::new();
-    let mut stmt = db.prepare("SELECT currency,total FROM items")?;
+    let mut stmt = db.prepare("SELECT currency,total,paid FROM priced_items
+        WHERE lower(trim(coalesce(status,''))) NOT IN
+        ('cancelled','canceled','refunded','returned','unpaid','awaiting payment','キャンセル済み','キャンセル','返金済み')")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let subtotal = totals.entry(row.get(0)?).or_default();
+        let amount: String = if paid {
+            row.get::<_,Option<String>>(2)?.ok_or_else(||eyre!("payment amounts are missing for some items; use report without --paid for merchandise totals"))?
+        } else {
+            row.get(1)?
+        };
         *subtotal = subtotal
-            .checked_add(row.get::<_, String>(1)?.parse()?)
+            .checked_add(amount.parse()?)
             .ok_or_else(|| eyre!("subtotal overflow"))?;
     }
     let mut sum = Decimal::ZERO;

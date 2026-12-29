@@ -231,14 +231,15 @@ async function mercari({page, start, visit, emit, since}) {
     const shipping = amount(lines, '配送料|送料') ?? (lines.some(l => /送料込み|出品者負担|送料無料/.test(l)) ? 0 : undefined);
     const discount = amount(lines, 'クーポン利用|クーポン割引|クーポン|割引|値引き');
     const tax = amount(lines, 'うち消費税|消費税');
-    const total = price + fee + (shipping ?? 0) - (discount ?? 0);
-    if (total < 0) fail(`${where} has a negative total`);
+    const paid = amount(lines, '支払い金額');
     const quantity = Number(/^\d+/.exec(field(lines, '数量|個数') || '1')?.[0]);
     if (!(quantity > 0)) fail(`${where} has an invalid quantity`);
     const single = products[0]?.[1] ?? items.find(([item]) => item === id)?.[1];
     const title = field(lines, '商品名') || single?.find(plainLine) || entry.lines.find(plainLine);
     if (!title) fail(`${where} has no item title`);
-    await send({...common, reference: order, title, quantity, total: String(total),
+    await send({...common, reference: order, title, quantity, total: String(price),
+      paid: paid === undefined ? undefined : String(paid),
+      fee: fee ? String(fee) : undefined,
       shipping: shipping === undefined ? undefined : String(shipping),
       discount: discount === undefined ? undefined : String(discount),
       tax: tax === undefined ? undefined : String(tax)});

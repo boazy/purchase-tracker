@@ -345,9 +345,11 @@ async function amazon({ page, start, visit, emit, since }) {
     let shipping = null;
     let discount = null;
     let subtotal = null;
+    let paid = null;
     for (const row of details.summary) {
       const money = parseMoney(row.value);
       if (!money || money.currency !== currency) continue;
+      if (/ご請求額|amount charged|grand total/i.test(row.label)) paid = money.minor;
       if (SUBTOTAL.test(row.label)) subtotal = (subtotal || 0) + money.minor;
       else if (TOTAL.test(row.label) && !TAX.test(row.label)) continue;
       else if (money.minor < 0) { if (!PAYMENT.test(row.label)) discount = (discount || 0) - money.minor; }
@@ -361,6 +363,7 @@ async function amazon({ page, start, visit, emit, since }) {
     }
     // Order-level charges belong to a line only when the order has exactly one line.
     if (lines.length === 1) {
+      if (paid != null) lines[0].paid = formatMoney(paid, currency);
       if (tax != null) lines[0].tax = formatMoney(tax, currency);
       if (shipping != null) lines[0].shipping = formatMoney(shipping, currency);
       if (discount != null) lines[0].discount = formatMoney(discount, currency);

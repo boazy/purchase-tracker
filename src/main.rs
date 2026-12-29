@@ -68,8 +68,11 @@ enum Command {
         #[arg(default_value = "")]
         term: String,
     },
-    /// Sum original currencies and convert with explicit rates, e.g. --rate USD=150
+    /// Sum non-cancelled merchandise by currency with explicit rates, e.g. --rate USD=150
     Report {
+        /// Use recorded payments instead; fail if any line lacks an explicit amount
+        #[arg(long)]
+        paid: bool,
         #[arg(long,value_parser=parse_rate)]
         rate: Vec<(Currency, Decimal)>,
     },
@@ -139,8 +142,8 @@ fn main() -> Result<()> {
                 println!("{row}");
             }
         }
-        Command::Report { rate } => {
-            let total = ledger::report(&db, &cfg.reporting_currency, &rate)?;
+        Command::Report { rate, paid } => {
+            let total = ledger::report(&db, &cfg.reporting_currency, &rate, paid)?;
             println!("Total: {} {total}", cfg.reporting_currency);
         }
         Command::Categories => {
