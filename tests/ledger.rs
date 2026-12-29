@@ -55,6 +55,35 @@ fn original_amounts_and_normalized_substrings_survive_reimport() {
 }
 
 #[test]
+fn reviewed_mail_survives_a_short_store_window() {
+    let app = App(tempfile::tempdir().unwrap());
+    let review = ["mail", "--account", "test", "--limit", "0"];
+    app.ok(&review);
+    app.write(
+        "purchases/config.toml",
+        "mail_history='all'\nstore_history=5",
+    );
+    let db = rusqlite::Connection::open(app.0.path().join("purchases/purchases.db")).unwrap();
+    db.execute(
+        "INSERT INTO mail_review(account,message,lines) VALUES('test','receipt',?)",
+        [r#"[{"source":"gmail","reference":"receipt:0","title":"Old receipt","purchased":"2015-01-01","currency":"JPY","total":"150","quantity":1}]"#],
+    ).unwrap();
+    let pending = app.ok(&review);
+    app.write("reviewed.json", &pending);
+    app.write("store.json", &pending.replace("gmail", "store"));
+    app.ok(&["import", "store.json"]);
+    app.ok(&["import", "reviewed.json"]);
+    let found = app.ok(&["search", "Old receipt"]);
+    assert_eq!(found.lines().count(), 1);
+    assert!(found.contains("gmail"));
+    assert!(
+        serde_json::from_str::<Vec<serde_json::Value>>(&app.ok(&review))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn migration_is_atomic_and_matches_original_paths_once() {
     let app = App::seed();
     app.write("tree", "New/Miscellaneous\nNew/Uncategorized\nPower");

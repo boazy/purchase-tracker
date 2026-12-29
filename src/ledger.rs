@@ -86,7 +86,8 @@ pub fn import(db: &mut Connection, lines: Vec<Purchase>, cutoff: Option<Date>) -
     let tx = db.transaction()?;
     let mut count = 0;
     for line in lines {
-        if cutoff.is_some_and(|c| line.purchased < c) {
+        // Gmail has already filtered by message date, not the purchase date.
+        if line.source != "gmail" && cutoff.is_some_and(|c| line.purchased < c) {
             continue;
         }
         ensure!(
