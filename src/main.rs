@@ -1,5 +1,8 @@
 mod config;
+mod enrich;
 mod ledger;
+mod mail;
+mod rpc;
 mod taxonomy;
 
 use clap::{Parser, Subcommand};
@@ -21,6 +24,26 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Analyze a bounded search result with the configured LLM
+    Ask {
+        question: String,
+        #[arg(long)]
+        search: String,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Normalize English names and classify unprocessed items with the configured LLM
+    Enrich {
+        #[arg(long, default_value_t = 25)]
+        limit: u32,
+    },
+    /// Scan Gmail with gog and the configured LLM; print candidates for review
+    Mail {
+        #[arg(long)]
+        account: String,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
     /// Import a JSON array of purchase lines, ignoring previously seen references
     Import { file: PathBuf },
     /// Print matching purchases as JSON lines (omit term to list all)
@@ -69,13 +92,20 @@ fn main() -> Result<()> {
     let mut db = Connection::open(dir.join("purchases.db"))?;
     ledger::init(&mut db)?;
     match cli.command {
+        Command::Ask {
+            question,
+            search,
+            limit,
+        } => enrich::analyze(&db, &cfg, &question, &search, limit)?,
+        Command::Enrich { limit } => enrich::run(&db, &cfg, limit)?,
+        Command::Mail { account, limit } => mail::scan(&db, &cfg, &account, limit)?,
         Command::Import { file } => {
             let lines = serde_json::from_reader(fs::File::open(file)?)?;
             let cutoff = cfg.cutoff(false, jiff::Zoned::now().date())?;
             println!("{} lines imported", ledger::import(&mut db, lines, cutoff)?);
         }
         Command::Search { term } => {
-            for row in ledger::search(&db, &term)? {
+            for row in ledger::search(&db, &term, u32::MAX)? {
                 println!("{row}");
             }
         }

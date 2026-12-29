@@ -104,7 +104,7 @@ pub fn import(db: &mut Connection, lines: Vec<Purchase>, cutoff: Option<Date>) -
     Ok(count)
 }
 
-pub fn search(db: &Connection, term: &str) -> Result<Vec<String>> {
+pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
     let text = normalize(term);
     let (predicate, value) = if text.chars().take(3).count() < 3 {
         ("instr(body,?) > 0", text)
@@ -114,9 +114,9 @@ pub fn search(db: &Connection, term: &str) -> Result<Vec<String>> {
             format!("\"{}\"", text.replace('"', "\"\"")),
         )
     };
-    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'purchased',purchased,'quantity',quantity,'total',total,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM items JOIN search ON search.rowid=items.id WHERE {predicate} ORDER BY purchased DESC,id"))?;
+    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'purchased',purchased,'quantity',quantity,'total',total,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM items JOIN search ON search.rowid=items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
     Ok(stmt
-        .query_map([value], |row| row.get(0))?
+        .query_map(params![value, limit], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
