@@ -371,7 +371,7 @@ async function amazon({ page, start, visit, emit, since }) {
     for (const line of lines) {
       delete line.minor;
       delete line.asin;
-      await emit(line);
+      await emit(line, order.details);
     }
   }
 }

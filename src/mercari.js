@@ -186,7 +186,7 @@ async function mercari({page, start, visit, emit, since}) {
   const send = async line => {
     if (done.has(line.reference)) return; // A multi-product Shops order is reachable from each product's entry.
     done.add(line.reference);
-    await emit(line);
+    await emit(line, page.url());
   };
   for (const entry of entries.values()) {
     const listDate = isoDate(entry.lines.find(l => DATE.test(l)));

@@ -88,7 +88,10 @@ async function run({ start, pages, since = null }) {
     start,
     since,
     visit: async (url) => { visited.push(url); await show(url); },
-    emit: async (line) => { emitted.push(line); },
+    emit: async (line, url) => {
+      assert.equal(new URL(url).searchParams.get('orderID'),line.order_id);
+      emitted.push(line);
+    },
   });
   return { visited, emitted };
 }

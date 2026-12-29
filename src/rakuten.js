@@ -276,7 +276,7 @@ async function rakuten({ page, start, visit, emit, since }) {
         if (order.shop) record.seller = order.shop;
         // Shipping is charged per order; it can only be attributed to a line when the order has one line.
         if (lines.length === 1 && shipping !== null) record.shipping = String(shipping);
-        await emit(record);
+        await emit(record, target.url);
       }
     }
 

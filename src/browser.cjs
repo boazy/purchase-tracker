@@ -37,7 +37,7 @@ function allowed(url, hosts) {
   return u.protocol === 'https:' && !u.username && !u.password && !u.port && hosts.includes(u.hostname);
 }
 
-async function session(options, adapter) {
+async function session(options, adapter, orderLink) {
   const {login, profile, start, hosts, since, file} = options;
   const state = path.join(profile, 'session.json');
   fs.mkdirSync(profile, {recursive:true,mode:0o700});
@@ -63,7 +63,8 @@ async function session(options, adapter) {
     };
     await visit(start);
     const seen = new Set();
-    const emit = async line => {
+    const emit = async (line, url) => {
+      if (url) line.order_url = orderLink(url, hosts);
       if (!line.reference || seen.has(line.reference)) throw Error('Missing or repeated order line');
       seen.add(line.reference);
       if (!since || line.purchased >= since) process.stdout.write(JSON.stringify(line)+'\n');

@@ -9,6 +9,15 @@ const { allowed, cookies, session } = require('../src/browser.cjs');
 const host = 'www.amazon.co.jp';
 const start = 'https://www.amazon.co.jp/your-orders/orders';
 
+test('order links retain identifiers, not bearer or tracking parameters', () => {
+  const orderLink = new Function(fs.readFileSync(path.join(__dirname,'../src/links.js'),'utf8')+';return orderLink')();
+  const purchase = `https://${host}/your-orders/order-details?orderID=123`;
+  assert.equal(orderLink(purchase+'&ref=history&token=private#private',[host]),purchase);
+  assert.equal(orderLink('https://order.my.rakuten.co.jp/purchase-history?order_number=12&shop_id=42&act=detail_page_view&session=test',['order.my.rakuten.co.jp']),
+    'https://order.my.rakuten.co.jp/purchase-history?order_number=12&shop_id=42&act=detail_page_view');
+  assert.throws(()=>orderLink('https://unrelated.example/orders/1',[host]));
+});
+
 test('only the selected store receives exported cookies', () => {
   const exported = [
     {domain:'.amazon.co.jp',name:'lang',value:'ja'},

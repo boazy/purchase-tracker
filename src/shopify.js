@@ -186,9 +186,10 @@ async function shopify({page, start, visit, emit, since}) {
         const date = placed(order);
         if (!date) throw Error('Shopify order without date');
         if (since && date < since) continue;
+        const n = id.split('/').pop();
+        const detailsUrl = links.get(n) || `${base}/orders/${n}`;
         if (!ready(order)) {
-          const n = id.split('/').pop();
-          await visit(links.get(n) || `${base}/orders/${n}`);
+          await visit(detailsUrl);
           await idle();
           await absorb();
           order = orders.get(id);
@@ -236,7 +237,7 @@ async function shopify({page, start, visit, emit, since}) {
             : when ? 'delivered' : order.fulfillmentStatus ? String(order.fulfillmentStatus).toLowerCase() : null;
           if (status) line.status = status;
           if (when) line.delivered = when;
-          await emit(line);
+          await emit(line, detailsUrl);
         }
       }
     }
@@ -362,7 +363,7 @@ async function shopify({page, start, visit, emit, since}) {
             }
             if (discounts.length) line.discount = sum(discounts);
             if (status) line.status = status;
-            await emit(line);
+            await emit(line, entry.href);
           }
         }
         if (!list.next || pages.has(list.next)) break;

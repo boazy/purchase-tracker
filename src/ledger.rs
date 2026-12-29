@@ -21,7 +21,7 @@ const SCHEMA_VERSION: i64 = 1;
 
 /// Reviewed Gmail lines of one account (`?1`) that are neither imported nor matched to a store
 /// line. Each value is a purchase line whose source is scoped to the account.
-pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.account) AS value
+pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.account,'$.email_url',gmail_url(m.account,m.message)) AS value
     FROM mail_review m, json_each(m.lines) j
     WHERE m.account=?1 AND NOT EXISTS(SELECT 1 FROM evidence e
       WHERE e.source IN ('gmail','gmail:'||m.account) AND e.reference=json_extract(j.value,'$.reference'))
@@ -40,6 +40,19 @@ pub fn init(db: &mut Connection) -> Result<()> {
         1,
         FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_UTF8,
         |ctx| Ok(normalize(ctx.get_raw(0).as_str()?)),
+    )?;
+    db.create_scalar_function(
+        "gmail_url",
+        2,
+        FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_UTF8,
+        |ctx| {
+            let account = ctx.get_raw(0).as_str()?;
+            let message = ctx.get_raw(1).as_str()?;
+            let mut url = url::Url::parse("https://mail.google.com/mail/u/").unwrap();
+            url.query_pairs_mut().append_pair("authuser", account);
+            url.set_fragment(Some(&format!("all/{message}")));
+            Ok(url.to_string())
+        },
     )?;
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let tx = db.transaction()?;
@@ -61,6 +74,13 @@ pub fn init(db: &mut Connection) -> Result<()> {
     if version < 1 {
         record_evidence(&tx)?;
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS evidence_links(
+        source TEXT NOT NULL, reference TEXT NOT NULL, url TEXT NOT NULL,
+        PRIMARY KEY(source,reference),
+        FOREIGN KEY(source,reference) REFERENCES evidence(source,reference)
+        ON UPDATE CASCADE ON DELETE CASCADE) WITHOUT ROWID;",
+    )?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS charges(
         source TEXT NOT NULL, reference TEXT NOT NULL, paid TEXT, fee TEXT,
@@ -187,6 +207,8 @@ pub struct Purchase {
     status: Option<String>,
     delivered: Option<Date>,
     order_id: Option<OrderId>,
+    order_url: Option<String>,
+    email_url: Option<String>,
     category: Option<Category>,
 }
 fn one() -> u32 {
@@ -277,6 +299,11 @@ fn ingest(
             .query_row(params![line.source.0, line.reference.0], |r| r.get(0))
             .optional()?
             .map(ItemId);
+        let link_changed = if known.is_some() {
+            record_link(&tx, line)?
+        } else {
+            false
+        };
         let charges_changed = if known.is_some() && refresh {
             record_charges(&tx, line)?
         } else {
@@ -288,7 +315,7 @@ fn ingest(
                 count += 1;
             }
             Some(item) if refresh => {
-                if update(&tx, item, &observed)? || charges_changed {
+                if update(&tx, item, &observed)? || charges_changed || link_changed {
                     touched.push(item);
                     count += 1;
                 }
@@ -313,7 +340,33 @@ fn insert(tx: &Transaction, o: &Observed) -> Result<ItemId> {
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?
         .execute(params![line.source.0,line.reference.0,item.0,order_id,line.title,o.purchased,o.currency,o.total,line.quantity,line.seller,o.tax,o.shipping,o.discount,line.status,o.delivered])?;
     record_charges(tx, line)?;
+    record_link(tx, line)?;
     Ok(item)
+}
+
+fn record_link(tx: &Transaction, line: &Purchase) -> Result<bool> {
+    let mail = line.source.is_mail();
+    let raw = match (&line.order_url, &line.email_url, mail) {
+        (None, None, _) => return Ok(false),
+        (Some(url), None, false) | (None, Some(url), true) => url,
+        _ => eyre::bail!("link type does not match purchase source"),
+    };
+    let url = url::Url::parse(raw)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && (!mail || url.host_str() == Some("mail.google.com")),
+        "invalid purchase link"
+    );
+    Ok(tx
+        .prepare_cached(
+            "INSERT INTO evidence_links(source,reference,url) VALUES(?,?,?)
+        ON CONFLICT(source,reference) DO UPDATE SET url=excluded.url WHERE url<>excluded.url",
+        )?
+        .execute(params![line.source.0, line.reference.0, url.as_str()])?
+        > 0)
 }
 
 // Never infer a payment from listed price components: tax may be inclusive,
@@ -365,7 +418,14 @@ pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
             format!("\"{}\"", text.replace('"', "\"\"")),
         )
     };
-    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'order_id',order_id,'purchased',purchased,'quantity',quantity,'total',total,'paid',paid,'fee',fee,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM priced_items JOIN search ON search.rowid=priced_items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
+    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'order_id',order_id,
+        'order_url',(SELECT l.url FROM evidence e JOIN evidence_links l USING(source,reference)
+            WHERE e.item=priced_items.id AND e.source<>'gmail' AND substr(e.source,1,6)<>'gmail:' LIMIT 1),
+        'email_url',(SELECT coalesce(l.url,gmail_url(m.account,m.message)) FROM evidence e
+            LEFT JOIN evidence_links l USING(source,reference)
+            LEFT JOIN mail_review m ON e.source='gmail:'||m.account AND m.message=substr(e.reference,1,instr(e.reference,':')-1)
+            WHERE e.item=priced_items.id AND (e.source='gmail' OR substr(e.source,1,6)='gmail:') AND (l.url IS NOT NULL OR m.message IS NOT NULL) LIMIT 1),
+        'purchased',purchased,'quantity',quantity,'total',total,'paid',paid,'fee',fee,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM priced_items JOIN search ON search.rowid=priced_items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
     Ok(stmt
         .query_map(params![value, limit], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)

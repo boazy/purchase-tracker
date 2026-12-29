@@ -63,6 +63,10 @@ fn reviewed_mail_then_store_keeps_review_and_original_price() {
     );
     let mut reviewed = pending(&db, "me@example.com");
     assert_eq!(reviewed[0]["source"], "gmail:me@example.com");
+    assert_eq!(
+        reviewed[0]["email_url"],
+        "https://mail.google.com/mail/u/?authuser=me%40example.com#all/m1"
+    );
     reviewed[0]["category"] = json!("Other/Miscellaneous");
     assert_eq!(import(&mut db, lines(json!(reviewed)), None).unwrap(), 1);
     assert_eq!(
@@ -79,6 +83,15 @@ fn reviewed_mail_then_store_keeps_review_and_original_price() {
     assert_eq!(item["tax"], "272");
     assert_eq!(item["order_id"], "250-1234567-7654321");
     assert_eq!(item["purchased"], "2026-11-03");
+    assert_eq!(item["email_url"], reviewed[0]["email_url"]);
+    let linked = store(
+        "o1:0",
+        json!({"order_url":"https://www.amazon.co.jp/your-orders/order-details?orderID=123"}),
+    );
+    import_store(&mut db, lines(json!([linked])), None).unwrap();
+    let refreshed = rows(&db);
+    assert_eq!(refreshed[0]["order_url"], linked["order_url"]);
+    assert_eq!(refreshed[0]["email_url"], reviewed[0]["email_url"]);
     assert_eq!(search(&db, "モバイルバッテリー", 10).unwrap().len(), 1);
     assert!(pending(&db, "me@example.com").is_empty());
     assert_eq!(import(&mut db, lines(json!(reviewed)), None).unwrap(), 0);

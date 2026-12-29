@@ -242,7 +242,10 @@ async function yahoo({ page, start, visit, emit, since }) {
         if (shipping !== null) out.shipping = String(shipping);
         if (discount) out.discount = String(discount);
       }
-      await emit(out);
+      // POST-only details cannot be bookmarked. Link to authenticated history instead.
+      const link = new URL(order.form.method === 'post' ? LIST_URL : order.form.action, LIST_URL);
+      if (order.form.method !== 'post') link.search = new URLSearchParams(order.form.fields).toString();
+      await emit(out, link.href);
     }
     return true;
   };

@@ -199,8 +199,9 @@ pub fn run(
     let options = json!({"login":login,"file":file,"profile":profile,"start":store.start.as_str(),"hosts":store.hosts,"since":since});
     // Only trusted bundled code is evaluated. Never interpolate URLs or account input.
     let code = format!(
-        "{}\n{}\nsession(JSON.parse(process.argv[1]),{}).catch(failSession);",
+        "{}\n{}\n{}\nsession(JSON.parse(process.argv[1]),{},orderLink).catch(failSession);",
         include_str!("browser.cjs"),
+        include_str!("links.js"),
         store.script,
         store.adapter
     );

@@ -111,7 +111,8 @@ async function aliexpress({page, start, visit, emit, since}) {
     if (since && order.purchased < since) continue;
     // Unpaid orders are not purchases yet.
     if (/awaiting payment|pending payment|payment pending|unpaid/i.test(order.status)) continue;
-    await visit(new URL(order.href || `/p/order/detail.html?orderId=${order.id}`, start).href);
+    const detailsUrl = new URL(order.href || `/p/order/detail.html?orderId=${order.id}`, start).href;
+    await visit(detailsUrl);
     try { await page.waitForSelector('.order-detail-item-content', {timeout: 30000}); }
     catch { throw Error('Unknown AliExpress order detail layout'); }
     const detail = await page.evaluate(() => {
@@ -189,7 +190,7 @@ async function aliexpress({page, start, visit, emit, since}) {
         status: order.status || undefined,
         delivered,
         order_id: order.id,
-      });
+      }, detailsUrl);
     }
   }
 }
