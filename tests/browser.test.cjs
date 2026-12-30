@@ -50,6 +50,8 @@ test('a headless sync restores local session state, blocks login redirects and l
   // Intercept HTTPS in the real browser, without contacting an account.
   t.mock.method(chromium,'launch', async options=>{
     assert.equal(options.headless,true);
+    // Playwright passes --no-sandbox unless this is set.
+    assert.equal(options.chromiumSandbox,true);
     const browser=await launch(options);
     const create=browser.newContext.bind(browser);
     browser.newContext=async options=>{

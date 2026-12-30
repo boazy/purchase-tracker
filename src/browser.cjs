@@ -52,7 +52,7 @@ async function session(options, adapter, orderLink) {
   fs.mkdirSync(profile, {recursive:true,mode:0o700});
   // Copied cookies are checked headlessly, the same way a later sync will use them.
   const interactive = login && !copied;
-  const browser = await chromium.launch({channel: 'chrome',headless:!interactive});
+  const browser = await chromium.launch({channel: 'chrome',headless:!interactive,chromiumSandbox:true});
   try {
     const context = await browser.newContext({storageState: !copied && fs.existsSync(state) ? state : undefined});
     if (copied) {
