@@ -166,7 +166,7 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
             forget_saved(db, &source)?;
         }
         Accounts::List => {
-            let mut stmt=db.prepare("SELECT source,coalesce(last_scan,'never')||coalesce((SELECT ' (interrupted, '||count(*)||iif(count(*)=1,' order',' orders')||' saved)' FROM sync_orders o WHERE o.source=stores.source HAVING count(*)>0),'') FROM stores UNION ALL SELECT 'gmail:'||account,'review only' FROM mail_accounts ORDER BY 1")?;
+            let mut stmt=db.prepare("SELECT source,coalesce(last_scan,'never')||coalesce((SELECT ' (interrupted, '||count(*)||iif(count(*)=1,' order',' orders')||' saved)' FROM sync_orders o WHERE o.source=stores.source HAVING count(*)>0),'') FROM stores UNION ALL SELECT 'gmail:'||account,'included in sync --all' FROM mail_accounts ORDER BY 1")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 println!("{}\t{}", row.get::<_, String>(0)?, row.get::<_, String>(1)?);
@@ -453,7 +453,6 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
         .collect();
     let sources = targets.len() + accounts.len();
     let mut errors = Vec::new();
-    let mut review = Vec::new();
     for (row, target) in targets {
         if let Err(error) = show_store(db, cfg, dir, &target, args.full, &display, row) {
             errors.push(error.to_string());
@@ -463,7 +462,7 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
         row.start("searching mail");
         let limit = args.mail_limit;
         let filters = mail::Filters::default();
-        match mail::discover(db, cfg, &account, &filters, limit, args.full, |n| {
+        match mail::collect(db, cfg, &account, &filters, limit, args.full, |n| {
             row.mail(n, limit)
         }) {
             Ok(scan) => {
@@ -477,18 +476,12 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
                 } else {
                     row.succeed(result);
                 }
-                if scan.read > 0 {
-                    review.push(account);
-                }
             }
             Err(error) => {
                 row.fail("failed".into());
                 errors.push(format!("{name}: {error:#}"));
             }
         }
-    }
-    for account in review {
-        println!("Review new receipts with `purchases mail scan {account} --limit 0`");
     }
     for error in &errors {
         eprintln!("{} {error}", console::style("✗").for_stderr().red().bold());

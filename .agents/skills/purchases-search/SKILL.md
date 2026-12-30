@@ -1,6 +1,6 @@
 ---
 name: purchases-search
-description: Search the user's own purchase history across Amazon, Rakuten, Yahoo Shopping, Mercari, AliExpress, Shopify shops and reviewed email receipts. Use when the user asks what they bought, when or where they bought it, what it cost, which model they own, how much they spent on something, or for the order page or receipt of a past purchase.
+description: Search the user's own purchase history across Amazon, Rakuten, Yahoo Shopping, Mercari, AliExpress, Shopify shops and email receipts. Use when the user asks what they bought, when or where they bought it, what it cost, which model they own, how much they spent on something, or for the order page or receipt of a past purchase.
 ---
 
 # Search purchases

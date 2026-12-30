@@ -310,6 +310,122 @@ fn invalid_batches_change_nothing() {
 }
 
 #[test]
+fn receipts_repeating_one_order_count_once_in_any_order() {
+    let order = "250-1234567-7654321";
+    let receipt = |reference: &str, extra: Value| {
+        let mut line = mail("me", reference, json!({"order_id":order}));
+        line.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        line
+    };
+    let first = receipt("m1:0", json!({}));
+    // Sent on dispatch, long after the order.
+    let second = receipt("m2:0", json!({"purchased":"2026-11-20"}));
+    let shop = store("o1:0", json!({}));
+    for arrival in [
+        [&first, &second, &shop],
+        [&shop, &first, &second],
+        [&first, &shop, &second],
+    ] {
+        let mut db = ledger();
+        for line in arrival {
+            import(&mut db, lines(json!([line])), None).unwrap();
+        }
+        assert_eq!(rows(&db).len(), 1, "{:?}", rows(&db));
+        import(&mut db, lines(json!([first, second])), None).unwrap();
+        assert_eq!(rows(&db).len(), 1);
+    }
+
+    // The same thing bought again, or twice in one order, is not a repeated receipt.
+    let mut db = ledger();
+    let twice = |message: &str| {
+        json!([
+            receipt(&format!("{message}:0"), json!({})),
+            receipt(&format!("{message}:1"), json!({}))
+        ])
+    };
+    import(&mut db, lines(twice("m1")), None).unwrap();
+    import(&mut db, lines(twice("m2")), None).unwrap();
+    assert_eq!(rows(&db).len(), 2);
+    let again = receipt("m3:0", json!({"order_id":"250-9999999-1234567"}));
+    let unknown = receipt("m4:0", json!({"order_id":null}));
+    import(&mut db, lines(json!([again, unknown])), None).unwrap();
+    assert_eq!(rows(&db).len(), 4);
+}
+
+#[test]
+fn receipts_that_may_be_different_purchases_stay_separate() {
+    let count = |receipts: &[(&str, &str, &str)]| {
+        let mut db = ledger();
+        for (reference, title, order) in receipts {
+            let line = mail("me", reference, json!({"title":title,"order_id":order}));
+            import(&mut db, lines(json!([line])), None).unwrap();
+        }
+        rows(&db).len()
+    };
+    let order = "250-1234567-7654321";
+    // Two shops can both have an order 1001 for the same item and price.
+    assert_eq!(
+        count(&[
+            ("m1:0", "Coffee beans", "#1001"),
+            ("m2:0", "Coffee beans", "#1001")
+        ]),
+        2
+    );
+    // Variants of one order, confirmed in separate messages.
+    assert_eq!(
+        count(&[
+            ("m1:0", "Cotton shirt navy L", order),
+            ("m2:0", "Cotton shirt navy M", order)
+        ]),
+        2
+    );
+    // A cut-off title counts once if it can mean only one item.
+    assert_eq!(
+        count(&[
+            ("m1:0", "Cotton shirt navy L", order),
+            ("m2:0", "Cotton shirt", order)
+        ]),
+        1
+    );
+    let both = [
+        ("m1:0", "Cotton shirt navy L", order),
+        ("m1:1", "Cotton shirt navy M", order),
+    ];
+    assert_eq!(
+        count(&[both[0], both[1], ("m2:0", "Cotton shirt", order)]),
+        3
+    );
+    // The equal title wins, whichever item was stored first.
+    assert_eq!(
+        count(&[
+            both[0],
+            both[1],
+            ("m2:0", both[1].1, order),
+            ("m2:1", both[0].1, order)
+        ]),
+        2
+    );
+}
+
+#[test]
+fn scanned_mail_is_imported_unless_held_for_review() {
+    let mut db = ledger();
+    let line = |id: &str, title: &str| json!([{"source":"gmail","reference":format!("{id}:0"),"title":title,"purchased":"2026-11-01","currency":"JPY","total":"1200","quantity":1}]);
+    review(&db, "me", "held", line("held", "Advert"));
+    db.execute("UPDATE mail_review SET held=1", []).unwrap();
+    review(&db, "me", "new", line("new", "Book"));
+    review(&db, "other", "theirs", line("theirs", "Pen"));
+    assert_eq!(import_mail(&mut db, "me").unwrap().added, 1);
+    assert_eq!(import_mail(&mut db, "me").unwrap().added, 0);
+    let all = rows(&db);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0]["title"], "Book");
+    assert_eq!(pending(&db, "me")[0]["title"], "Advert");
+}
+
+#[test]
 fn pending_mail_is_scoped_to_the_account() {
     let mut db = ledger();
     let line = json!([{"source":"gmail","reference":"same:0","title":"Book","purchased":"2026-11-01","currency":"JPY","total":"1200","quantity":1}]);
@@ -370,6 +486,11 @@ fn legacy_ledger_gains_evidence_and_scoped_mail_references() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(sources, ["market", "gmail:me", "gmail"]);
+    // Found before receipts were imported directly, so the user may have left it out.
+    let held: i64 = db
+        .query_row("SELECT min(held) FROM mail_review", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 1);
     assert!(pending(&db, "me").is_empty());
     assert_eq!(search(&db, "電池", 10).unwrap().len(), 1);
     assert_eq!(

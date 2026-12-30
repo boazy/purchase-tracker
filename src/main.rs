@@ -103,18 +103,21 @@ enum MailAction {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Scan for purchases with gog and the configured LLM; print candidates for review
+    /// Find purchases with gog and the configured LLM, and add them to the ledger
     Scan {
         account: String,
         #[command(flatten)]
         filters: mail::Filters,
-        /// Maximum new messages to process; 0 only lists pending candidates
+        /// Maximum new messages to read; 0 reads none and handles only purchases already found
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Write the purchases to this file for review instead of adding them; - for stdout
+        #[arg(short, long, value_name = "FILE")]
+        output_file: Option<PathBuf>,
     },
     /// Include this account in sync --all, sending redacted excerpts to the configured model
     Add { account: String },
-    /// Stop scheduled scans without deleting reviewed purchases
+    /// Stop scheduled scans without deleting purchases
     Remove { account: String },
     /// Check gog access without sending mail to a model or saving messages
     Probe { account: String },
@@ -170,7 +173,15 @@ fn main() -> Result<()> {
                 account,
                 filters,
                 limit,
-            } => mail::scan(&db, &cfg, &account, &filters, limit)?,
+                output_file,
+            } => mail::scan(
+                &mut db,
+                &cfg,
+                &account,
+                &filters,
+                limit,
+                output_file.as_deref(),
+            )?,
             MailAction::Add { account } => sync::add_mail(&db, &dir, &account)?,
             MailAction::Remove { account } => sync::remove_mail(&db, &dir, &account)?,
             MailAction::Probe { .. } => unreachable!(),

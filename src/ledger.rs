@@ -17,11 +17,11 @@ mod reconcile;
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
-/// Reviewed Gmail lines of one account (`?1`) that are neither imported nor matched to a store
-/// line. Each value is a purchase line whose source is scoped to the account.
-pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.account,'$.email_url',gmail_url(m.account,m.thread_id)) AS value
+/// Gmail lines of one account (`?1`) that are not in the ledger yet, and whether they are held
+/// for review. Each value is a purchase line whose source is scoped to the account.
+pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.account,'$.email_url',gmail_url(m.account,m.thread_id)) AS value, m.held
     FROM mail_review m, json_each(m.lines) j
     WHERE m.account=?1 AND NOT EXISTS(SELECT 1 FROM evidence e
       WHERE e.source IN ('gmail','gmail:'||m.account) AND e.reference=json_extract(j.value,'$.reference'))
@@ -80,6 +80,15 @@ pub fn init(db: &mut Connection) -> Result<()> {
         tx.execute_batch(
             "ALTER TABLE mail_review ADD COLUMN thread_id TEXT;
             PRAGMA user_version=2;",
+        )?;
+    }
+    if version < 3 {
+        // Everything found so far was offered for review, and what the user left out of an
+        // import is not marked, so none of it may be imported without asking.
+        tx.execute_batch(
+            "ALTER TABLE mail_review ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
+            UPDATE mail_review SET held=1;
+            PRAGMA user_version=3;",
         )?;
     }
     tx.execute_batch(
@@ -264,6 +273,36 @@ impl Purchase {
 /// Adds unseen lines; lines seen before, including ones matched to another source, are ignored.
 pub fn import(db: &mut Connection, lines: Vec<Purchase>, cutoff: Option<Date>) -> Result<usize> {
     ingest(db, &lines, cutoff, false)
+}
+
+pub struct ImportedMail {
+    pub added: usize,
+    /// Lines that belong to a purchase already in the ledger.
+    pub matched: usize,
+}
+
+/// Adds the account's scanned receipts, except those held for review.
+pub fn import_mail(db: &mut Connection, account: &str) -> Result<ImportedMail> {
+    let pending = db
+        .prepare(PENDING_SQL)?
+        .query_map([account], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let lines = pending
+        .iter()
+        .filter(|(_, held)| !held)
+        .map(|(line, _)| Ok(serde_json::from_str(line)?))
+        .collect::<Result<Vec<Purchase>>>()?;
+    let items =
+        |db: &Connection| db.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0));
+    let before = items(db)?;
+    let imported = import(db, lines, None)?;
+    let added = usize::try_from(items(db)? - before).unwrap_or(0);
+    Ok(ImportedMail {
+        added,
+        matched: imported.saturating_sub(added),
+    })
 }
 
 /// Reports a line the ledger would refuse, before it is kept for a later import.

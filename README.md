@@ -121,9 +121,8 @@ Reports cover the whole ledger and leave out cancelled, refunded, returned and u
 ## Gmail receipts
 
 ```bash
-purchases mail probe you@example.com              # check access
-purchases mail scan you@example.com > found.json  # find purchases
-purchases import found.json                       # add them after you review the file
+purchases mail probe you@example.com  # check access
+purchases mail scan you@example.com   # find purchases and add them
 ```
 
 A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
@@ -145,7 +144,16 @@ Then run `mail scan` with the same options. It reads 25 new messages at a time u
 
 To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords` and `mail_filter` in the [configuration](#configuration).
 
-Scanning only suggests purchases. Nothing enters the ledger until you import it. A receipt that states no purchase date gets the date the email arrived. If a message cannot be read, the scan reports why, continues with the rest and tries that message again in a later scan, after any new messages. `purchases mail add you@example.com` includes the account in `sync --all`.
+The model can misread an email. To check purchases before they are added, write them to a file, remove any that are wrong and import the rest:
+
+```bash
+purchases mail scan you@example.com -o found.json
+purchases import found.json
+```
+
+Purchases written to a file are not added by later scans, only by `import`. To write out everything still waiting without reading new mail, add `--limit 0`.
+
+Several emails about one order count once if they state the same order number, item, price and quantity. Without an order number, or with a short one such as `#1001` that other shops may also use, they are kept as separate purchases. A receipt that states no purchase date gets the date the email arrived. If a message cannot be read, the scan reports why, continues with the rest and tries that message again in a later scan, after any new messages. `purchases mail add you@example.com` includes the account in `sync --all`.
 
 ## Names and categories
 

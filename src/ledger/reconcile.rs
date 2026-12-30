@@ -1,6 +1,7 @@
-//! Pairs a Gmail line with the store line describing the same purchase.
+//! Pairs a Gmail line with the store line describing the same purchase, after joining receipts
+//! that repeat one order.
 //!
-//! Only items backed by a single observation take part, and a pair is merged only when each side
+//! Only items known from one kind of source take part, and a pair is merged only when each side
 //! is the other's sole best candidate, so identical repeat purchases stay separate rather than
 //! being paired arbitrarily. Matching depends on the stored set, not on arrival order.
 
@@ -16,6 +17,8 @@ const DATE_WINDOW: &str = "2 days";
 
 const UNMERGED: &str = "SELECT i.id, max(e.source='gmail' OR substr(e.source,1,6)='gmail:'), i.title, i.total, i.order_id
     FROM items i JOIN evidence e ON e.item=i.id";
+
+const ONE_KIND: &str = "min(e.source='gmail' OR substr(e.source,1,6)='gmail:')=max(e.source='gmail' OR substr(e.source,1,6)='gmail:')";
 
 struct Line {
     id: ItemId,
@@ -75,10 +78,10 @@ impl Line {
         })
     }
 
-    /// An item still backed by exactly one observation.
+    /// An item known only from mail or only from a store.
     fn load(tx: &Transaction, id: ItemId) -> Result<Option<Self>> {
         tx.prepare_cached(&format!(
-            "{UNMERGED} WHERE i.id=? GROUP BY i.id HAVING count(*)=1"
+            "{UNMERGED} WHERE i.id=? GROUP BY i.id HAVING {ONE_KIND}"
         ))?
         .query_row([id.0], Self::read)
         .optional()?
@@ -111,7 +114,7 @@ impl Line {
         let mut stmt = tx.prepare_cached(&format!(
             "{UNMERGED} WHERE i.id<>?1 AND (i.currency,i.quantity)=(SELECT currency,quantity FROM items WHERE id=?1)
               AND i.purchased BETWEEN (SELECT date(purchased,'-'||?3) FROM items WHERE id=?1) AND (SELECT date(purchased,'+'||?3) FROM items WHERE id=?1)
-            GROUP BY i.id HAVING count(*)=1 AND max(e.source='gmail' OR substr(e.source,1,6)='gmail:')=?2 ORDER BY i.id"
+            GROUP BY i.id HAVING {ONE_KIND} AND max(e.source='gmail' OR substr(e.source,1,6)='gmail:')=?2 ORDER BY i.id"
         ))?;
         let mut found = Vec::new();
         for row in stmt.query_map(params![self.id.0, !self.mail, DATE_WINDOW], Self::read)? {
@@ -182,6 +185,13 @@ impl Title {
         Self { compact, grams }
     }
 
+    /// Whether one title is the beginning of the other and long enough to mean something.
+    fn cut_off(&self, other: &Self) -> bool {
+        self.grams.len().min(other.grams.len()) >= 3
+            && (self.compact.starts_with(&other.compact)
+                || other.compact.starts_with(&self.compact))
+    }
+
     /// Equal, or the shorter title's bigrams mostly occur in the longer one, which accepts
     /// truncated or lightly reworded receipt titles but rejects short generic ones.
     fn similar(&self, other: &Self) -> bool {
@@ -205,6 +215,54 @@ impl Title {
     }
 }
 
+/// Joins a receipt line to the item that another message already reported for the same order,
+/// such as an order confirmation followed by a payment receipt. Mail does not identify the
+/// shop, so only a distinctive order number shows that it is the same order. The titles must
+/// be equal, or one a cut-off form of the other with no second item it could mean; variants
+/// such as sizes stay separate. An item takes at most one line per message, which keeps
+/// identical lines of one order apart.
+fn join_repeated_receipt(tx: &Transaction, line: &Line) -> Result<bool> {
+    let Some(order) = line.order.as_ref().filter(|order| order.strong) else {
+        return Ok(false);
+    };
+    let mut stmt = tx.prepare_cached(
+        "SELECT e.item,1,e.title,e.total,e.order_id
+        FROM evidence own JOIN evidence e ON (e.currency,e.quantity)=(own.currency,own.quantity)
+        WHERE own.item=?1 AND e.item<>?1 AND e.order_id IS NOT NULL
+          AND (e.source='gmail' OR substr(e.source,1,6)='gmail:')
+          AND NOT EXISTS(SELECT 1 FROM evidence s WHERE s.item=e.item AND s.source=own.source
+            AND substr(s.reference,1,instr(s.reference,':'))=substr(own.reference,1,instr(own.reference,':')))
+        ORDER BY e.item",
+    )?;
+    let mut equal = None;
+    let mut cut_off = Vec::new();
+    for row in stmt.query_map([line.id.0], Line::read)? {
+        let known = Line::new(row?)?;
+        if known.order.as_ref().is_none_or(|o| o.key != order.key) || known.total != line.total {
+            continue;
+        }
+        if known.title.compact == line.title.compact {
+            // Any further equal ones are identical lines of the order, so either will do.
+            equal = Some(known.id.0);
+            break;
+        }
+        if known.title.cut_off(&line.title) && !cut_off.contains(&known.id.0) {
+            cut_off.push(known.id.0);
+        }
+    }
+    let Some(item) = equal.or(match cut_off[..] {
+        [only] => Some(only),
+        _ => None,
+    }) else {
+        return Ok(false);
+    };
+    tx.prepare_cached("UPDATE evidence SET item=? WHERE item=?")?
+        .execute([item, line.id.0])?;
+    tx.prepare_cached("DELETE FROM items WHERE id=?")?
+        .execute([line.id.0])?;
+    Ok(true)
+}
+
 /// Merges unambiguous Gmail/store pairs involving `seeds`, repeating while merges remove
 /// competing candidates. Returns the number of merges.
 pub(super) fn run(tx: &Transaction, seeds: &[ItemId]) -> Result<usize> {
@@ -212,6 +270,14 @@ pub(super) fn run(tx: &Transaction, seeds: &[ItemId]) -> Result<usize> {
     pending.sort_unstable();
     pending.dedup();
     let mut merged = 0;
+    for &id in &pending {
+        if let Some(line) = Line::load(tx, ItemId(id))?
+            && line.mail
+            && join_repeated_receipt(tx, &line)?
+        {
+            merged += 1;
+        }
+    }
     loop {
         let before = merged;
         let mut index = 0;

@@ -1,5 +1,6 @@
 use crate::{
     config::{Config, Currency, Keyword},
+    ledger::{self, ImportedMail},
     progress::{Display, plural},
     rpc::Worker,
 };
@@ -13,6 +14,7 @@ use serde_json::json;
 use std::sync::LazyLock;
 use std::{
     io::{self, Write},
+    path::Path,
     process::Command,
 };
 
@@ -190,6 +192,8 @@ pub struct Scan {
     pub incomplete: usize,
     /// Messages that could not be read, with the reason. A later scan tries them again.
     pub failures: Vec<String>,
+    /// What was added to the ledger; `None` when the purchases are left for review.
+    imported: Option<ImportedMail>,
     /// The limit was reached before the end of the search.
     more: bool,
 }
@@ -201,6 +205,12 @@ impl Scan {
 
     pub fn summary(&self) -> String {
         let mut parts = vec![format!("{} read", plural(self.read, "new message"))];
+        if let Some(imported) = &self.imported {
+            parts.push(format!("{} added", plural(imported.added, "purchase")));
+            if imported.matched > 0 {
+                parts.push(format!("{} already known", imported.matched));
+            }
+        }
         if self.incomplete > 0 {
             parts.push(format!(
                 "{} skipped for a missing title, price or quantity",
@@ -384,13 +394,33 @@ pub fn search(
     Ok(())
 }
 
-pub fn discover(
+/// Scans for purchases and adds them to the ledger.
+pub fn collect(
+    db: &mut Connection,
+    cfg: &Config,
+    account: &str,
+    filters: &Filters,
+    limit: usize,
+    full: bool,
+    on_read: impl FnMut(usize),
+) -> Result<Scan> {
+    let found = discover(db, cfg, account, filters, limit, full, false, on_read);
+    // Also after a failure, for the messages read before it.
+    let imported = ledger::import_mail(db, account)?;
+    let mut scan = found?;
+    scan.imported = Some(imported);
+    Ok(scan)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn discover(
     db: &Connection,
     cfg: &Config,
     account: &str,
     filters: &Filters,
     limit: usize,
     full: bool,
+    hold: bool,
     on_read: impl FnMut(usize),
 ) -> Result<Scan> {
     let mut worker = None;
@@ -401,6 +431,7 @@ pub fn discover(
         filters,
         limit,
         full,
+        hold,
         |query, token| fetch(account, query, token, PAGE, "--include-body"),
         |prompt| {
             let agent = match &mut worker {
@@ -421,6 +452,7 @@ fn discover_with(
     filters: &Filters,
     limit: usize,
     full: bool,
+    hold: bool,
     mut fetch: impl FnMut(&str, Option<&str>) -> Result<Page>,
     mut ask: impl FnMut(&str) -> Result<String>,
     mut on_read: impl FnMut(usize),
@@ -496,7 +528,7 @@ fn discover_with(
                 scan.more = true;
                 return Ok(scan);
             }
-            read_message(db, cfg, account, &message, &mut ask, &mut scan)?;
+            read_message(db, cfg, account, &message, hold, &mut ask, &mut scan)?;
             on_read(scan.processed());
         }
         page = batch.next_page_token.filter(|s| !s.is_empty());
@@ -511,7 +543,7 @@ fn discover_with(
             scan.more = true;
             return Ok(scan);
         }
-        read_message(db, cfg, account, message, &mut ask, &mut scan)?;
+        read_message(db, cfg, account, message, hold, &mut ask, &mut scan)?;
         on_read(scan.processed());
     }
     // Later scans start from this day, so messages still to be retried must hold it back.
@@ -530,6 +562,7 @@ fn read_message(
     cfg: &Config,
     account: &str,
     message: &Message,
+    hold: bool,
     ask: &mut impl FnMut(&str) -> Result<String>,
     scan: &mut Scan,
 ) -> Result<()> {
@@ -545,8 +578,8 @@ fn read_message(
                 .map(|id| id.0.as_str())
                 .filter(|s| !s.is_empty());
             db.execute(
-                "INSERT INTO mail_review(account,message,lines,thread_id) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                params![account, message.id.0, serde_json::to_string(&lines)?, thread],
+                "INSERT INTO mail_review(account,message,lines,thread_id,held) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                params![account, message.id.0, serde_json::to_string(&lines)?, thread, hold],
             )?;
             db.execute(
                 "DELETE FROM mail_failures WHERE account=? AND message=?",
@@ -569,51 +602,109 @@ fn read_message(
     Ok(())
 }
 
+/// Adds the purchases found in mail to the ledger or, given `output`, writes them there for
+/// review instead.
 pub fn scan(
-    db: &Connection,
+    db: &mut Connection,
     cfg: &Config,
     account: &str,
     filters: &Filters,
     limit: usize,
+    output: Option<&Path>,
 ) -> Result<()> {
-    let mut problem = None;
-    if limit > 0 {
-        let source = format!("gmail:{account}");
-        let mut row = Display::new([source.as_str()].into_iter()).add(&source);
-        row.start("searching mail");
-        match discover(db, cfg, account, filters, limit, false, |n| {
+    // Created before scanning, so an unusable path costs no model calls. It replaces the
+    // target only once complete.
+    let mut file = match output {
+        Some(path) if path != Path::new("-") => {
+            let dir = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let file = tempfile::NamedTempFile::new_in(dir)
+                .wrap_err_with(|| format!("creating {}", path.display()))?;
+            Some((file, path))
+        }
+        _ => None,
+    };
+    let source = format!("gmail:{account}");
+    let display = Display::new([source.as_str()].into_iter());
+    let mut row = display.add(&source);
+    row.start("searching mail");
+    let found = if output.is_some() {
+        discover(db, cfg, account, filters, limit, false, true, |n| {
             row.mail(n, limit)
-        }) {
-            Ok(scan) => {
-                problem = scan.problem();
-                if problem.is_some() {
-                    row.fail(scan.summary());
-                } else {
-                    row.succeed(scan.summary());
-                }
-            }
-            Err(error) => {
-                row.fail("scan failed".into());
-                return Err(error);
-            }
+        })
+    } else {
+        collect(db, cfg, account, filters, limit, false, |n| {
+            row.mail(n, limit)
+        })
+    };
+    let scan = match found {
+        Ok(scan) => scan,
+        Err(error) => {
+            row.fail("scan failed".into());
+            return Err(error);
+        }
+    };
+    let summary = scan.summary();
+    if !display.shows_results() {
+        eprintln!("{source}: {summary}");
+    }
+    let problem = scan.problem();
+    if problem.is_some() {
+        row.fail(summary);
+    } else {
+        row.succeed(summary);
+    }
+    if output.is_some() {
+        // Held before they are handed out, so no later scan imports them unreviewed.
+        db.execute("UPDATE mail_review SET held=1 WHERE account=?", [account])?;
+        if let Some((mut file, path)) = file.take() {
+            let count = write_pending(db, account, &mut file)?;
+            file.persist(path)
+                .wrap_err_with(|| format!("writing {}", path.display()))?;
+            eprintln!(
+                "Wrote {} to {}. Remove any that are wrong, then add the rest with `purchases import`.",
+                plural(count, "purchase"),
+                path.display()
+            );
+        } else {
+            write_pending(db, account, io::stdout().lock())?;
+        }
+    } else {
+        let held = db
+            .prepare(ledger::PENDING_SQL)?
+            .query_map([account], |r| r.get::<_, bool>(1))?
+            .filter(|held| matches!(held, Ok(true)))
+            .count();
+        if held > 0 {
+            eprintln!(
+                "{} from earlier scans not imported yet. To review: purchases mail scan {account} --limit 0 -o FILE",
+                plural(held, "purchase")
+            );
         }
     }
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    let mut stmt = db.prepare(crate::ledger::PENDING_SQL)?;
-    let mut rows = stmt.query([account])?;
-    write!(out, "[")?;
-    let mut separator = "";
-    while let Some(row) = rows.next()? {
-        write!(out, "{separator}\n{}", row.get::<_, String>(0)?)?;
-        separator = ",";
-    }
-    writeln!(out, "\n]")?;
-    out.flush()?;
-    // Reported last, so the purchases that were found are still printed.
+    // Reported last, so the purchases that were found are still delivered.
     if let Some(problem) = problem {
         bail!("{problem}");
     }
     Ok(())
+}
+
+fn write_pending(db: &Connection, account: &str, out: impl Write) -> Result<usize> {
+    let mut out = io::BufWriter::new(out);
+    let mut stmt = db.prepare(ledger::PENDING_SQL)?;
+    let mut rows = stmt.query([account])?;
+    let mut count = 0;
+    write!(out, "[")?;
+    while let Some(row) = rows.next()? {
+        let separator = if count > 0 { "," } else { "" };
+        write!(out, "{separator}\n{}", row.get::<_, String>(0)?)?;
+        count += 1;
+    }
+    writeln!(out, "\n]")?;
+    out.flush()?;
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -648,7 +739,7 @@ mod tests {
     #[test]
     fn one_unreadable_reply_does_not_block_other_mail_and_is_retried() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,PRIMARY KEY(account,message));").unwrap();
+        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,held INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,message));").unwrap();
         let cfg = Config::default();
         let inbox = r#"{"messages":[
             {"id":"bad","subject":"Broken","date":"2026-12-28 09:00"},
@@ -663,6 +754,7 @@ mod tests {
                 &Filters::default(),
                 25,
                 false,
+                true,
                 |_, _| Ok(serde_json::from_str(inbox)?),
                 |prompt| {
                     let subject = serde_json::from_str::<serde_json::Value>(prompt)?["subject"]
@@ -701,6 +793,11 @@ mod tests {
         let problem = scan.problem().unwrap();
         assert!(problem.contains("\"Broken\" from 2026-12-28"), "{problem}");
         assert!(problem.contains("expected value"), "{problem}");
+        // Held from the start, so interrupting a scan for review cannot release them.
+        let held: i64 = db
+            .query_row("SELECT sum(held) FROM mail_review", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(held, 2);
         assert_eq!(lines("undated")[0]["purchased"], "2026-12-29");
         assert_eq!(lines("partial").len(), 1);
         assert_eq!(lines("partial")[0]["title"], "Cup");
@@ -760,7 +857,7 @@ mod tests {
     #[test]
     fn scanning_older_mail_continues_past_the_limit_without_moving_the_regular_scan() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,PRIMARY KEY(account,message));").unwrap();
+        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,held INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,message));").unwrap();
         let run = |cfg: &Config, filters: &Filters, limit: usize| {
             let mut queries = Vec::new();
             let mut asked = 0;
@@ -770,6 +867,7 @@ mod tests {
                 "me",
                 filters,
                 limit,
+                false,
                 false,
                 |query, token| {
                     queries.push(query.to_owned());
@@ -816,7 +914,7 @@ mod tests {
     #[test]
     fn unreadable_mail_does_not_keep_later_scans_from_older_mail() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,PRIMARY KEY(account,message));").unwrap();
+        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,held INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,message));").unwrap();
         let cfg = Config::default();
         let run = |broken: &str| {
             let mut asked = Vec::new();
@@ -826,6 +924,7 @@ mod tests {
                 "me",
                 &Filters::default(),
                 1,
+                false,
                 false,
                 |_, token| {
                     Ok(serde_json::from_str(match token {

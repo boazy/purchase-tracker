@@ -116,7 +116,7 @@ fn conversion_uses_purchase_day_and_manual_rates_override_cache() {
 #[test]
 fn reviewed_mail_survives_a_short_store_window() {
     let app = App(tempfile::tempdir().unwrap());
-    let review = ["mail", "scan", "test", "--limit", "0"];
+    let review = ["mail", "scan", "test", "--limit", "0", "-o", "-"];
     app.ok(&review);
     app.write(
         "purchases/config.toml",
@@ -128,7 +128,27 @@ fn reviewed_mail_survives_a_short_store_window() {
         [r#"[{"source":"gmail","reference":"receipt:0","title":"Old receipt","purchased":"2015-01-01","currency":"JPY","total":"150","quantity":1}]"#],
     ).unwrap();
     let pending = app.ok(&review);
-    app.write("reviewed.json", &pending);
+    // Written out for review, so a plain scan must leave it alone.
+    app.ok(&review[..5]);
+    assert!(app.ok(&["search", "Old receipt"]).is_empty());
+    app.ok(&[
+        "mail",
+        "scan",
+        "test",
+        "--limit",
+        "0",
+        "-o",
+        "reviewed.json",
+    ]);
+    assert_eq!(
+        fs::read_to_string(app.0.path().join("reviewed.json")).unwrap(),
+        pending
+    );
+    assert!(
+        !app.run(&["mail", "scan", "test", "--limit", "0", "-o", "missing/file"])
+            .status
+            .success()
+    );
     app.write("store.json", &pending.replace("gmail", "store"));
     app.ok(&["import", "store.json"]);
     app.ok(&["import", "reviewed.json"]);
