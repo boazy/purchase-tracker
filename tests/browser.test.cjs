@@ -10,6 +10,41 @@ const { allowed, cookies, session } = require('../src/browser.cjs');
 const host = 'www.amazon.co.jp';
 const start = 'https://www.amazon.co.jp/your-orders/orders';
 
+test('a login key that cannot be exported survives from sign-in to sync', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'purchases-key-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const launch = chromium.launchPersistentContext.bind(chromium);
+  const modes = [];
+  t.mock.method(chromium,'launchPersistentContext',async (dir,options)=>{
+    modes.push(options.headless);
+    const context = await launch(dir,{...options,headless:true});
+    await context.route('https://**/*',route=>route.fulfill({contentType:'text/html',body:`<body><script>
+      const open=indexedDB.open('auth',1);
+      open.onupgradeneeded=()=>open.result.createObjectStore('keys');
+      open.onsuccess=async()=>{
+        const db=open.result, store=mode=>db.transaction('keys',mode).objectStore('keys');
+        const get=()=>new Promise(r=>{const q=store('readonly').get('pair');q.onsuccess=()=>r(q.result)});
+        if(new URLSearchParams(location.search).has('sync')) { document.body.id=(await get())?.privateKey instanceof CryptoKey && localStorage.token==='t' ? 'orders' : 'broken'; return; }
+        const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+        store('readwrite').put(pair,'pair').onsuccess=()=>{ localStorage.token='t'; document.cookie='user=1; path=/; secure'; document.body.id='orders'; };
+      };</script>`}));
+    return context;
+  });
+  const adapter = async ({page,visit}) => { await visit(start+'?sync'); await page.waitForSelector('#orders',{timeout:5000}); };
+  adapter.deviceKey = true;
+  adapter.signedIn = () => !!document.querySelector('#orders');
+  const options = {profile:path.join(root,'store'),browser:path.join(root,'browser'),start,hosts:[host],since:null};
+  await assert.rejects(session(options,adapter),error=>error.message==='Store authentication required' && /no login key/.test(error.cause));
+  await assert.rejects(session({...options,login:true,cookies:'x'},adapter),error=>/outside cookies/.test(error.cause));
+  await session({...options,login:true},adapter);
+  // Twice, because a sync saves the session again.
+  await session(options,adapter);
+  await session(options,adapter);
+  assert.deepEqual(modes,[false,true,true]);
+  // Nothing of the login stays in the browser shared by all stores.
+  assert.ok(!fs.readdirSync(path.join(root,'browser','Default','IndexedDB')).some(name=>name.includes(host)));
+});
+
 test('order links retain identifiers, not bearer or tracking parameters', () => {
   const orderLink = new Function(fs.readFileSync(path.join(__dirname,'../src/links.js'),'utf8')+';return orderLink')();
   const purchase = `https://${host}/your-orders/order-details?orderID=123`;
@@ -280,4 +315,29 @@ test('a headless sync restores local session state, blocks login redirects and l
     await assert.rejects(session(options,async ({visit})=>{ reply=response; await visit(start); }),reason);
   }
   assert.deepEqual(fs.readFileSync(state),saved);
+
+  // A sign-in page that forwards elsewhere is an expired login, not an unknown layout.
+  reply=undefined;
+  signedIn=true;
+  const adapterError=async ({visit,progress})=>{ progress.begin('order-1','2026-01-01'); await visit(start); throw Error('item "Tea" has no price\n  secret call log'); };
+  await assert.rejects(session(options,adapterError),error=>{
+    assert.equal(error.message,'Order parsing failed');
+    assert.equal(error.cause,`item "Tea" has no price (order order-1, ${host}/your-orders/orders)`);
+    return true;
+  });
+});
+
+test('failures report their cause without query strings', t => {
+  const { failSession } = require('../src/browser.cjs');
+  const written=[];
+  t.mock.method(process.stdout,'write',text=>{ written.push(text); return true; });
+  const before=process.exitCode;
+  t.after(()=>{ process.exitCode=before; });
+  failSession(Error('page.goto: net::ERR_FAILED at https://shop.example/a?token=private#x\nCall log: private'));
+  failSession(Error('Store authentication required',{cause:'shop.example/login'}));
+  t.mock.restoreAll();
+  assert.deepEqual(written.filter(text=>/"failure"/.test(text)).map(text=>JSON.parse(text).detail),
+    ['page.goto: net::ERR_FAILED at https://shop.example/a','shop.example/login']);
+  assert.equal(process.exitCode,10);
+  process.exitCode=before;
 });

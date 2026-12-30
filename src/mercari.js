@@ -44,6 +44,7 @@ async function mercari({page, start, visit, emit, since, progress}) {
       case 'busy': return all(document, el => shown(el) && (el.getAttribute('aria-busy') === 'true'
         || el.getAttribute('role') === 'progressbar'
         || /loading|spinner|skeleton/i.test(`${el.localName} ${el.getAttribute('class') || ''} ${el.getAttribute('data-testid') || ''}`))).length > 0;
+      case 'broken': return text(document.body).find(line => /読み込みに失敗しました/.test(line)) ?? null;
       case 'empty': return /(?:商品|取引|購入履歴)(?:は|が)(?:まだ)?ありません/.test(text(document.body).join('\n'));
       case 'scroll': {
         for (const el of all(document, el => el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el.scrollTop = el.scrollHeight;
@@ -165,7 +166,10 @@ async function mercari({page, start, visit, emit, since, progress}) {
   const gather = async () => {
     await loadAll();
     const found = await run('links', LINK);
-    if (!found.length && !await run('empty')) fail('no purchases or empty-history notice found; unknown list layout');
+    if (!found.length && !await run('empty')) {
+      const notice = await run('broken');
+      fail(notice ? `the purchase history did not load; the page says "${notice}"` : 'no purchases or empty-history notice found; unknown list layout');
+    }
     for (const entry of found) if (!entries.has(entry.url)) entries.set(entry.url, entry);
   };
   // The history may be split into tabs (取引中 / 過去の取引).
@@ -249,6 +253,9 @@ async function mercari({page, start, visit, emit, since, progress}) {
     progress.end();
   }
 }
+
+// Requests are signed with a key that Chrome will not export.
+mercari.deviceKey = true;
 
 // Runs in the page. Looks through open shadow roots for a purchase or the empty-history notice.
 mercari.signedIn = () => {

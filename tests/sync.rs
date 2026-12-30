@@ -131,6 +131,20 @@ fn unusable_orders_are_not_kept_and_signing_in_again_starts_over() {
 }
 
 #[test]
+fn a_failed_sync_reports_the_actual_cause() {
+    let app = App::new();
+    app.login("rakuten");
+    let cause = "item has no price (order 1-2-3, order.my.rakuten.co.jp/purchase-history)";
+    app.events(&[format!(r#"{{"type":"failure","detail":"{cause}"}}"#)]);
+    let failed = app.run(&["sync", "rakuten"], "12");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains(&format!("rakuten: could not read your orders: {cause}")),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn one_failing_store_does_not_stop_the_others() {
     let app = App::new();
     app.login("rakuten");
@@ -143,7 +157,10 @@ fn one_failing_store_does_not_stop_the_others() {
     let output = app.run(&["sync", "--all"], "0");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(stderr.contains("rakuten: session expired"), "{stderr}");
+    assert!(
+        stderr.contains("rakuten: the store asked to sign in again"),
+        "{stderr}"
+    );
     assert!(stderr.contains("1 of 2 sources failed"), "{stderr}");
     assert_eq!(
         output.stdout,

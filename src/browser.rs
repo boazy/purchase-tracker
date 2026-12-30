@@ -235,6 +235,10 @@ pub enum Event {
         date: Option<Date>,
         lines: Vec<RawLine>,
     },
+    /// The cause of a failure, sent last. `run` reports it and never passes it on.
+    Failure {
+        detail: String,
+    },
 }
 
 /// Why the browser bridge stopped.
@@ -318,11 +322,18 @@ pub fn run(
         }
     }
     let stdout = child.stdout.take().expect("stdout is piped");
+    let mut detail = String::new();
     for line in BufReader::new(stdout).lines() {
         let handled = line
             .map_err(eyre::Report::from)
             .and_then(|line| serde_json::from_str(&line).wrap_err("invalid browser event"))
-            .and_then(&mut on_event);
+            .and_then(|event| match event {
+                Event::Failure { detail: cause } => {
+                    detail = cause;
+                    Ok(())
+                }
+                event => on_event(event),
+            });
         if let Err(error) = handled {
             // Dropping stdout ends the bridge, which closes Chrome.
             let _ = child.kill();
@@ -336,19 +347,24 @@ pub fn run(
             Some(10) if copied => {
                 "the store asked to sign in, so it did not accept the copied cookies; open your order history in that browser, profile and container to refresh the session, then retry, or sign in with `purchases account login` without --from or --cookies"
             }
-            Some(10) => "session expired or login required; run account login again",
+            Some(10) => "the store asked to sign in again; run `purchases account login`",
             Some(11) => "cannot import cookies for this store",
-            Some(12) => "order page could not be parsed; check store layout and login",
-            Some(13) => "order page redirected outside the permitted store domains",
+            Some(12) => "could not read your orders",
+            Some(13) => "an order page is outside the permitted store domains",
             Some(14) => {
                 "the store asked for human verification; sign in with `purchases account login` without --from or --cookies"
             }
             Some(15) => "the store returned an error page; try again later",
             Some(16) => "the sign-in window was closed before your order history appeared",
-            _ => "browser failed; check Chrome and the saved profile",
+            _ => "the browser failed",
+        };
+        let detail = if detail.is_empty() {
+            detail
+        } else {
+            format!(": {detail}")
         };
         return Err(Failure {
-            message: format!("{}: {reason}", store.key.0),
+            message: format!("{}: {reason}{detail}", store.key.0),
             sign_in: matches!(status.code(), Some(10 | 14)),
         }
         .into());

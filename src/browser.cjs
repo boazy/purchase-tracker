@@ -133,6 +133,8 @@ function tracker(saved, write) {
       order = {key,date:date ?? null,lines:[]};
       return true;
     },
+    // The order being read, for error messages.
+    current: () => order?.key,
     add(line) { order.lines.push(line); },
     end() {
       write({type:'order',...order});
@@ -142,6 +144,37 @@ function tracker(saved, write) {
   };
 }
 
+// The failure a caller acts on, with the actual cause for the user.
+function failure(message, detail) {
+  return Error(message, {cause: detail});
+}
+
+const place = url => URL.canParse(url) ? new URL(url).host + new URL(url).pathname : 'an unknown page';
+
+// Puts a saved session into a browser that already holds the store's own login key.
+async function restore(context, page, state) {
+  await context.addCookies(state.cookies);
+  for (const {origin, localStorage: items} of state.origins) {
+    if (!items.length) continue;
+    await page.route(origin+'/**', route => route.fulfill({contentType:'text/html',body:''}));
+    await page.goto(origin+'/');
+    await page.evaluate(items => { for (const {name,value} of items) localStorage.setItem(name, value); }, items);
+    await page.unroute(origin+'/**');
+  }
+}
+
+// A key created as non-extractable cannot be exported, so its database files are moved instead.
+function moveKeys(from, to, origins) {
+  fs.rmSync(to, {recursive:true,force:true});
+  const target = path.join(to, 'Default', 'IndexedDB');
+  fs.mkdirSync(target, {recursive:true,mode:0o700});
+  const source = path.join(from, 'Default', 'IndexedDB');
+  const prefixes = origins.map(origin => `https_${new URL(origin).hostname}_0.indexeddb.`);
+  for (const name of fs.readdirSync(source)) {
+    if (prefixes.some(prefix => name.startsWith(prefix))) fs.renameSync(path.join(source, name), path.join(target, name));
+  }
+}
+
 async function session(options, adapter, orderLink) {
   const {login, profile, start, hosts, since, cookies: copied, saved: earlier = []} = options;
   const state = path.join(profile, 'session.json');
@@ -149,15 +182,34 @@ async function session(options, adapter, orderLink) {
   // Copied cookies are checked headlessly, the same way a later sync will use them.
   const interactive = login && !copied;
   const saved = !copied && fs.existsSync(state) ? state : undefined;
-  const browser = interactive ? await signInBrowser(options.browser) : await chromium.launch({channel: 'chrome',headless:true,chromiumSandbox:true});
+  // Some stores bind a login to a key that exists only inside Chrome's own files.
+  const keys = adapter.deviceKey ? path.join(profile, 'chrome') : undefined;
+  if (keys && copied) throw failure('Cannot import cookies for this store', 'this store keeps part of its login outside cookies, so sign in without --from or --cookies');
+  if (keys && !interactive && !(saved && fs.existsSync(keys))) throw failure('Store authentication required', 'the saved session has no login key');
+  // Some stores refuse a session in headless Chrome that they accept in a visible window.
+  const launch = {channel:'chrome',headless:!adapter.visible,chromiumSandbox:true};
+  const browser = interactive ? await signInBrowser(options.browser)
+    : keys ? await chromium.launchPersistentContext(keys, {...launch,serviceWorkers:'block'})
+    : await chromium.launch(launch);
+  let signedInKeys;
   try {
-    const context = interactive ? browser : await browser.newContext({storageState: saved});
-    if (interactive) await context.setStorageState(saved ?? EMPTY);
+    const context = interactive || keys ? browser : await browser.newContext({storageState: saved});
+    if (interactive) await context.setStorageState(keys ? EMPTY : saved ?? EMPTY);
     if (copied) {
-      try { await context.addCookies(cookies(copied, hosts)); }
-      catch { throw Error('Cannot import cookies for this store'); }
+      let parsed;
+      try { parsed = cookies(copied, hosts); }
+      catch (error) { throw failure('Cannot import cookies for this store', error.message); }
+      // Chrome's own message could quote a cookie.
+      try { await context.addCookies(parsed); }
+      catch { throw failure('Cannot import cookies for this store', 'Chrome rejected one of the cookies as malformed'); }
     }
     const page = await context.newPage();
+    if (adapter.visible && !interactive) {
+      const cdp = await context.newCDPSession(page);
+      const {windowId} = await cdp.send('Browser.getWindowForTarget');
+      await cdp.send('Browser.setWindowBounds', {windowId,bounds:{windowState:'minimized'}});
+    }
+    if (keys && !interactive) await restore(context, page, JSON.parse(fs.readFileSync(saved,'utf8')));
     if (interactive) {
       console.error('Sign in to the store in the Chrome window. The session is saved and the window closes as soon as your order history appears.\nInstall any extension you want, such as a password manager, before signing in; it is kept for later sign-ins. Close the window to cancel.');
       await signedIn(context, page, start, hosts, adapter.signedIn);
@@ -165,11 +217,22 @@ async function session(options, adapter, orderLink) {
     }
     const visit = async url => {
       const next = new URL(url, start).href;
-      if (!allowed(next,hosts)) throw Error('Unexpected order page domain');
+      if (!allowed(next,hosts)) throw failure('Unexpected order page domain', place(next));
       const response = await page.goto(next, {waitUntil:'domcontentloaded',timeout:45000});
-      if (/\/(?:captcha|challenge)(?:[/?#]|$)/i.test(page.url()) || await page.locator('#captchacharacters:visible').count()) throw Error('Store asked for human verification');
-      if (!allowed(page.url(), hosts) || SIGN_IN.test(page.url()) || await page.locator('input[type=password]:visible').count()) throw Error('Store authentication required');
-      if (!response?.ok()) throw Error('Store returned an error page');
+      if (/\/(?:captcha|challenge)(?:[/?#]|$)/i.test(page.url()) || await page.locator('#captchacharacters:visible').count()) throw failure('Store asked for human verification', place(page.url()));
+      // A sign-in page may forward elsewhere; only arriving at the requested page means it let us through.
+      let redirected = false;
+      for (let request = response?.request(); request; request = request.redirectedFrom()) redirected ||= SIGN_IN.test(request.url());
+      if (!allowed(page.url(), hosts) || SIGN_IN.test(page.url()) || (redirected && place(page.url()) !== place(next))
+        || await page.locator('input[type=password]:visible').count()) throw failure('Store authentication required', place(page.url()));
+      if (!response?.ok()) throw failure('Store returned an error page', `HTTP ${response?.status() ?? 'error'} at ${place(page.url())}`);
+    };
+    const save = async () => {
+      const snapshot = await context.storageState({indexedDB:!keys});
+      if (!snapshot.cookies.length && !snapshot.origins.length) throw Error('Empty browser session');
+      fs.writeFileSync(state+'.new',JSON.stringify(snapshot),{mode:0o600});
+      fs.renameSync(state+'.new',state);
+      return snapshot;
     };
     if (!interactive) await visit(start);
     const progress = tracker(earlier, event => process.stdout.write(JSON.stringify(event)+'\n'));
@@ -184,23 +247,34 @@ async function session(options, adapter, orderLink) {
       try { await adapter({page,start,visit,emit,since,progress}); }
       catch (error) {
         if (Object.hasOwn(FAILURES, error.message)) throw error;
-        throw Error('Order parsing failed');
+        // The login still works and the store may have renewed it, so keep it.
+        const order = progress.current();
+        const at = place(page.url());
+        await save().catch(() => {});
+        throw failure('Order parsing failed', `${error.message.split('\n')[0]} (${order ? `order ${order}, ` : ''}${at})`);
       }
     }
-    const snapshot = await context.storageState({indexedDB:true});
-    if (!snapshot.cookies.length && !snapshot.origins.length) throw Error('Empty browser session');
-    fs.writeFileSync(state+'.new',JSON.stringify(snapshot),{mode:0o600});
-    fs.renameSync(state+'.new',state);
+    const snapshot = await save();
+    if (interactive && keys) signedInKeys = snapshot.origins.map(({origin}) => origin);
   } finally {
+    if (signedInKeys) {
+      await browser.clearCookies();
+      const cdp = await browser.newCDPSession(browser.pages()[0] ?? await browser.newPage());
+      for (const origin of signedInKeys) await cdp.send('Storage.clearDataForOrigin', {origin,storageTypes:'local_storage'});
     // The user may already have closed the window; the next sign-in clears it again.
-    if (interactive) await browser.setStorageState(EMPTY).catch(() => {});
+    } else if (interactive) await browser.setStorageState(EMPTY).catch(() => {});
     await browser.close();
   }
+  // Chrome has to be closed before its files can move.
+  if (signedInKeys) moveKeys(options.browser, keys, signedInKeys);
 }
 
-// Errors from Chromium or adapters may contain receipts, URLs or credentials.
+// Reports the actual cause. Query strings are dropped, because they can hold sign-in tokens.
 function failSession(error) {
-  process.exitCode = Object.hasOwn(FAILURES, error.message) ? FAILURES[error.message] : 1;
+  const known = Object.hasOwn(FAILURES, error.message);
+  const detail = String((known ? error.cause : error.message.split('\n')[0]) ?? '').replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, '$1');
+  process.stdout.write(JSON.stringify({type:'failure',detail})+'\n');
+  process.exitCode = known ? FAILURES[error.message] : 1;
 }
 
-module.exports = { cookies, allowed, session, tracker };
+module.exports = { cookies, allowed, session, tracker, failSession };

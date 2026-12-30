@@ -277,6 +277,7 @@ fn store_sync(
                     serde_json::to_string(&lines)?
                 ])?;
             }
+            Event::Failure { .. } => unreachable!("reported by browser::run"),
         }
         Ok(())
     });
