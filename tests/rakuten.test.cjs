@@ -302,7 +302,21 @@ test('fails closed on a quantity it cannot read', async () => {
     '123456-20241231-0000001',
     'くらしの杜',
     '2025/01/01(水) 00:30',
-    [['今治タオル', 1650, 0]],
+    [['今治タオル', 1650, -1]],
   );
   await assert.rejects(run(routes), /invalid quantity of order 123456-20241231-0000001 line 1/);
+});
+
+test('skips an item the shop set to zero and keeps the rest of the order', async () => {
+  const routes = historyRoutes();
+  routes[DETAIL('123456-20241231-0000001', '111')] = detailHtml(
+    '123456-20241231-0000001',
+    'くらしの杜',
+    '2025/01/01(水) 00:30',
+    [['今治タオル', 1650, 0], ['バスマット', 2000, 1]],
+    { shippingFee: 500 },
+  );
+  const { emitted } = await run(routes);
+  const lines = emitted.filter((line) => line.order_id === '123456-20241231-0000001');
+  assert.deepEqual(lines.map(({ reference, total, shipping }) => [reference, total, shipping]), [['123456-20241231-0000001#2', '2000', '500']]);
 });

@@ -148,7 +148,8 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
       lines: items.map((item, i) => ({
         title: nfkc(item.itemName ?? ''),
         price: parseYen(item.price, `price of order ${order.orderNumber} line ${i + 1}`),
-        quantity: parseQuantity(item.units, `quantity of order ${order.orderNumber} line ${i + 1}`),
+        // The shop sets an item it could not supply to zero.
+        quantity: item.units === 0 ? 0 : parseQuantity(item.units, `quantity of order ${order.orderNumber} line ${i + 1}`),
       })),
       shipping:
         shippingFee === undefined || shippingFee === null || shippingFee === ''
@@ -273,7 +274,9 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
       await visit(target.url);
       const { lines, shipping } = target.kind === 'books' ? await booksLines(order) : await ichibaLines(order);
       for (const line of lines) if (!line.title) fail(`order ${order.orderNumber} has an untitled line`);
+      const bought = lines.filter((line) => line.quantity > 0).length;
       for (const [i, line] of lines.entries()) {
+        if (line.quantity === 0) continue;
         const record = {
           reference: `${order.orderNumber}#${i + 1}`,
           title: line.title,
@@ -285,7 +288,7 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
         };
         if (order.shop) record.seller = order.shop;
         // Shipping is charged per order; it can only be attributed to a line when the order has one line.
-        if (lines.length === 1 && shipping !== null) record.shipping = String(shipping);
+        if (bought === 1 && shipping !== null) record.shipping = String(shipping);
         await emit(record, target.url);
       }
       progress.end();
