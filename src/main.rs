@@ -31,18 +31,13 @@ struct Cli {
 enum Command {
     /// Install the pinned Playwright runtime under XDG data (requires npm and Google Chrome)
     BrowserInstall,
-    /// Manage isolated store profiles and scheduled mail opt-ins
+    /// Manage store profiles and list registered sources
     #[command(subcommand)]
     Account(sync::Accounts),
     /// Refresh one store or all registered sources
     Sync(sync::Sync),
     /// Manage daily sync via launchd or systemd
     Schedule(schedule::Schedule),
-    /// Check live gog access without sending mail to an LLM or saving messages
-    MailProbe {
-        #[arg(long)]
-        account: String,
-    },
     /// Analyze a bounded search result with the configured LLM
     Ask {
         question: String,
@@ -56,10 +51,14 @@ enum Command {
         #[arg(long, default_value_t = 25)]
         limit: u32,
     },
-    /// Scan Gmail with gog and the configured LLM; print candidates for review
+    /// Manage Gmail accounts or scan for purchases using gog and the configured LLM
+    #[command(args_conflicts_with_subcommands = true)]
     Mail {
-        #[arg(long)]
-        account: String,
+        #[command(subcommand)]
+        action: Option<MailAction>,
+        /// Gmail account to scan
+        #[arg(long, required = true)]
+        account: Option<String>,
         #[arg(long, default_value_t = 25)]
         limit: usize,
     },
@@ -95,6 +94,19 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum MailAction {
+    /// Include this account in sync --all, sending redacted excerpts to the configured model
+    Add { account: String },
+    /// Stop scheduled scans without deleting reviewed purchases
+    Remove { account: String },
+    /// Check gog access without sending mail to a model or saving messages
+    Probe {
+        #[arg(long)]
+        account: String,
+    },
+}
+
 fn parse_rate(input: &str) -> Result<(Currency, Decimal)> {
     let (code, rate) = input
         .split_once('=')
@@ -109,7 +121,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Schedule(args) => return schedule::run(args),
-        Command::MailProbe { account } => return mail::probe(&account),
+        Command::Mail {
+            action: Some(MailAction::Probe { account }),
+            ..
+        } => return mail::probe(&account),
         _ => {}
     }
     let cfg = Config::load()?;
@@ -128,16 +143,23 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Account(action) => sync::accounts(&db, &dir, action)?,
         Command::Sync(args) => sync::run(&mut db, &cfg, &dir, args)?,
-        Command::BrowserInstall | Command::Schedule(_) | Command::MailProbe { .. } => {
-            unreachable!()
-        }
+        Command::BrowserInstall | Command::Schedule(_) => unreachable!(),
         Command::Ask {
             question,
             search,
             limit,
         } => enrich::analyze(&db, &cfg, &question, &search, limit)?,
         Command::Enrich { limit } => enrich::run(&db, &cfg, limit)?,
-        Command::Mail { account, limit } => mail::scan(&db, &cfg, &account, limit)?,
+        Command::Mail {
+            action,
+            account,
+            limit,
+        } => match action {
+            Some(MailAction::Add { account }) => sync::add_mail(&db, &dir, &account)?,
+            Some(MailAction::Remove { account }) => sync::remove_mail(&db, &dir, &account)?,
+            Some(MailAction::Probe { .. }) => unreachable!(),
+            None => mail::scan(&db, &cfg, &account.expect("required for scans"), limit)?,
+        },
         Command::Import { file } => {
             let lines = serde_json::from_reader(fs::File::open(file)?)?;
             let cutoff = cfg.cutoff(false, jiff::Zoned::now().date())?;

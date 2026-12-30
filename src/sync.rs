@@ -93,10 +93,6 @@ pub enum Accounts {
         #[arg(long)]
         cookies: Option<PathBuf>,
     },
-    /// Include a Gmail account in sync --all. Sends redacted mail excerpts to the configured model
-    AddMail { account: String },
-    /// Stop scheduled Gmail scans without deleting reviewed purchases
-    RemoveMail { account: String },
     /// Unregister a store and remove its local session. Does not delete external Ego profiles.
     Logout {
         #[command(flatten)]
@@ -200,14 +196,6 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
             }
             db.execute("DELETE FROM stores WHERE source=?", [source.as_str()])?;
         }
-        Accounts::AddMail { account } => {
-            ensure!(!account.trim().is_empty(), "missing Gmail account");
-            mail::probe(&account)?;
-            db.execute("INSERT OR IGNORE INTO mail_accounts VALUES(?)", [account])?;
-        }
-        Accounts::RemoveMail { account } => {
-            db.execute("DELETE FROM mail_accounts WHERE account=?", [account])?;
-        }
         Accounts::List => {
             let mut stmt=db.prepare("SELECT source,coalesce(last_scan,'never') FROM stores UNION ALL SELECT 'gmail:'||account,'review only' FROM mail_accounts ORDER BY 1")?;
             let mut rows = stmt.query([])?;
@@ -216,6 +204,20 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+pub fn add_mail(db: &Connection, dir: &Path, account: &str) -> Result<()> {
+    let _guard = lock(db, dir)?;
+    ensure!(!account.trim().is_empty(), "missing Gmail account");
+    mail::probe(account)?;
+    db.execute("INSERT OR IGNORE INTO mail_accounts VALUES(?)", [account])?;
+    Ok(())
+}
+
+pub fn remove_mail(db: &Connection, dir: &Path, account: &str) -> Result<()> {
+    let _guard = lock(db, dir)?;
+    db.execute("DELETE FROM mail_accounts WHERE account=?", [account])?;
     Ok(())
 }
 
