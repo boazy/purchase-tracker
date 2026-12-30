@@ -162,7 +162,7 @@ fn main() -> Result<()> {
         },
         Command::Import { file } => {
             let lines = serde_json::from_reader(fs::File::open(file)?)?;
-            let cutoff = cfg.cutoff(false, jiff::Zoned::now().date())?;
+            let cutoff = cfg.cutoff(false, jiff::ZonedDateTime::now().date())?;
             println!("{} lines imported", ledger::import(&mut db, lines, cutoff)?);
         }
         Command::Search { term } => {

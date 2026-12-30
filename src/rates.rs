@@ -52,7 +52,7 @@ pub fn convert(
 ) -> Result<Decimal> {
     // The local date bounds which purchases can be dated "today"; the API
     // clamps a range ending ahead of the ECB's own calendar.
-    let today = jiff::Zoned::now().date();
+    let today = jiff::ZonedDateTime::now().date();
     let mut online = |url: &str| get(url);
     let source: Option<Fetch> = if offline { None } else { Some(&mut online) };
     convert_with(db, base, target, amounts, today, source)

@@ -132,7 +132,7 @@ fn fetch(account: &str, filter: &str, token: Option<&str>, size: usize) -> Resul
 }
 
 pub fn probe(account: &str) -> Result<()> {
-    let today = jiff::Zoned::now().date();
+    let today = jiff::ZonedDateTime::now().date();
     let batch = fetch(
         account,
         &query(Some(today.checked_sub(jiff::Span::new().days(30))?)),
@@ -162,7 +162,7 @@ pub fn discover(
     if limit == 0 {
         return Ok(0);
     }
-    let today = jiff::Zoned::now().date();
+    let today = jiff::ZonedDateTime::now().date();
     let history = format!("{:?}", cfg.mail_history);
     let mut cutoff = cfg.cutoff(true, today)?;
     if !full {

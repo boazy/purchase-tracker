@@ -5,7 +5,7 @@ use crate::{
 };
 use clap::{Args, Subcommand};
 use eyre::{Result, WrapErr, ensure};
-use jiff::{Zoned, civil::Date};
+use jiff::{ZonedDateTime, civil::Date};
 use rusqlite::{Connection, params};
 use std::{
     fs,
@@ -237,7 +237,7 @@ fn store_sync(
     full: bool,
 ) -> Result<()> {
     let (store, source, profile) = target.resolve(dir)?;
-    let today = Zoned::now().date();
+    let today = ZonedDateTime::now().date();
     let (last, history, imported): (Option<String>, Option<String>,Option<String>) = db
         .query_row(
             "SELECT last_scan,history,profile FROM stores LEFT JOIN browser_profiles USING(source) WHERE source=? AND store=?",
