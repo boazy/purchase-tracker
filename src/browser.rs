@@ -247,7 +247,7 @@ pub fn run(
     if !output.status.success() {
         let reason = match output.status.code() {
             Some(10) if cookies.is_some() => {
-                "the store did not accept the copied cookies; sign in with `purchases account login` without --from or --cookies"
+                "the store did not accept the copied cookies; check that you are signed in to the store in that browser, profile and container, or sign in with `purchases account login` without --from or --cookies"
             }
             Some(10) => "session expired or login required; run account login again",
             Some(11) => "cannot import cookies for this store",

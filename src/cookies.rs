@@ -4,10 +4,10 @@ use aes::Aes128;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs, io,
     path::{Path, PathBuf},
 };
@@ -37,7 +37,16 @@ struct Cookie {
 }
 
 /// Returns the cookies `browser` would send to `hosts`, as a JSON array.
-pub fn read(browser: Browser, profile: Option<&str>, hosts: &[String]) -> Result<String> {
+pub fn read(
+    browser: Browser,
+    profile: Option<&str>,
+    container: Option<&str>,
+    hosts: &[String],
+) -> Result<String> {
+    ensure!(
+        container.is_none() || browser == Browser::Firefox,
+        "--container only applies to Firefox"
+    );
     let home = PathBuf::from(env::var_os("HOME").ok_or_else(|| eyre!("HOME is not set"))?);
     let cookies = match browser {
         Browser::Safari => {
@@ -60,7 +69,7 @@ pub fn read(browser: Browser, profile: Option<&str>, hosts: &[String]) -> Result
                 profile,
                 hosts,
             )?;
-            firefox(&db, hosts)?
+            firefox(&db, container, hosts)?
         }
         _ => {
             let root = home.join(chromium_root(browser));
@@ -91,6 +100,8 @@ fn applies(domain: &str, hosts: &[String]) -> bool {
 /// A running browser keeps its database locked, so read a private copy that is deleted on drop.
 struct Snapshot {
     db: Connection,
+    /// Directory the original database lives in.
+    origin: PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -107,6 +118,7 @@ impl Snapshot {
         }
         Ok(Self {
             db: Connection::open(copy)?,
+            origin: file.parent().unwrap_or(file).to_owned(),
             _dir: dir,
         })
     }
@@ -165,20 +177,73 @@ fn select(
     Ok(snapshot)
 }
 
-fn firefox(snapshot: &Snapshot, hosts: &[String]) -> Result<Vec<Cookie>> {
-    // Containers and partitioned storage carry origin attributes; only the default jar applies.
+/// Firefox's `userContextId`. Zero means outside any container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(transparent)]
+struct ContainerId(u32);
+
+impl ContainerId {
+    /// Returns `None` for partitioned cookies, which a store never receives as a top-level site.
+    fn from_attributes(attributes: &str) -> Option<Self> {
+        if attributes.is_empty() {
+            return Some(Self(0));
+        }
+        let id = attributes.strip_prefix("^userContextId=")?;
+        id.parse().ok().map(Self)
+    }
+}
+
+fn container_names(profile: &Path) -> Result<HashMap<ContainerId, String>> {
+    #[derive(Deserialize)]
+    struct File {
+        identities: Vec<Identity>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Identity {
+        user_context_id: ContainerId,
+        name: Option<String>,
+    }
+    // Firefox stores no name for its built-in containers until the user renames them.
+    let mut names: HashMap<_, _> = ["none", "Personal", "Work", "Banking", "Shopping"]
+        .into_iter()
+        .zip(0..)
+        .map(|(name, id)| (ContainerId(id), name.to_owned()))
+        .collect();
+    let file = profile.join("containers.json");
+    match fs::read(&file) {
+        Ok(data) => {
+            let file: File = serde_json::from_slice(&data)
+                .wrap_err_with(|| format!("reading {}", file.display()))?;
+            names.extend(
+                file.identities
+                    .into_iter()
+                    .filter_map(|i| Some((i.user_context_id, i.name?))),
+            );
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).wrap_err_with(|| format!("reading {}", file.display())),
+    }
+    Ok(names)
+}
+
+/// Reads the only container holding cookies for this store, or the one the user named.
+fn firefox(snapshot: &Snapshot, container: Option<&str>, hosts: &[String]) -> Result<Vec<Cookie>> {
     let mut stmt = snapshot.db.prepare(
-        "SELECT host,name,value,path,expiry,isHttpOnly,sameSite FROM moz_cookies WHERE originAttributes=''",
+        "SELECT host,name,value,path,expiry,isHttpOnly,sameSite,originAttributes FROM moz_cookies",
     )?;
     let mut rows = stmt.query([])?;
-    let mut cookies = Vec::new();
+    let mut jars = BTreeMap::<ContainerId, Vec<Cookie>>::new();
     while let Some(row) = rows.next()? {
         let domain: String = row.get(0)?;
         if !applies(&domain, hosts) {
             continue;
         }
+        let Some(id) = ContainerId::from_attributes(row.get_ref(7)?.as_str()?) else {
+            continue;
+        };
         let expiry: i64 = row.get(4)?;
-        cookies.push(Cookie {
+        jars.entry(id).or_default().push(Cookie {
             domain,
             name: row.get(1)?,
             value: row.get(2)?,
@@ -197,7 +262,43 @@ fn firefox(snapshot: &Snapshot, hosts: &[String]) -> Result<Vec<Cookie>> {
             },
         });
     }
-    Ok(cookies)
+    let names = container_names(&snapshot.origin)?;
+    let describe = |jars: &BTreeMap<ContainerId, _>| {
+        jars.keys()
+            .map(|id| match names.get(id) {
+                Some(name) => format!("{name:?} ({})", id.0),
+                None => id.0.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Some(wanted) = container {
+        let available = describe(&jars);
+        jars.retain(|id, _| {
+            wanted == id.0.to_string()
+                || names
+                    .get(id)
+                    .is_some_and(|name| name.to_lowercase() == wanted.to_lowercase())
+        });
+        ensure!(
+            !jars.is_empty(),
+            "Firefox container {wanted:?} has no cookies for this store; found: {}",
+            if available.is_empty() {
+                "nothing"
+            } else {
+                &available
+            }
+        );
+    }
+    ensure!(
+        jars.len() < 2,
+        "several Firefox containers have cookies for this store; add --container with the name or number you are signed in with: {}",
+        describe(&jars)
+    );
+    Ok(jars
+        .pop_first()
+        .map(|(_, cookies)| cookies)
+        .unwrap_or_default())
 }
 
 type Key = [u8; 16];
@@ -573,7 +674,7 @@ mod tests {
             &hosts(),
         )
         .unwrap();
-        let cookies = firefox(&snapshot, &hosts()).unwrap();
+        let cookies = firefox(&snapshot, Some("none"), &hosts()).unwrap();
         assert_eq!(
             summary(&cookies),
             [
@@ -585,6 +686,49 @@ mod tests {
             (cookies[0].same_site, cookies[1].same_site),
             (None, Some("strict"))
         );
+    }
+
+    #[test]
+    fn firefox_containers_are_selected_by_name_or_number() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("cookies.sqlite");
+        let live = Connection::open(&file).unwrap();
+        live.execute_batch("CREATE TABLE moz_cookies(originAttributes TEXT,name TEXT,value TEXT,host TEXT,path TEXT,expiry INTEGER,isHttpOnly INTEGER,sameSite INTEGER);
+            INSERT INTO moz_cookies VALUES('^userContextId=4','a','shopping','.rakuten.co.jp','/',1800000000,1,0),
+              ('^userContextId=4&partitionKey=%28https%2Cads.example%29','a','partitioned','.rakuten.co.jp','/',1800000000,1,0),
+              ('^userContextId=9','a','elsewhere','.example.com','/',1800000000,1,0);").unwrap();
+        let read = |container| {
+            let cookies = firefox(&Snapshot::open(&file)?, container, &hosts())?;
+            Ok::<_, eyre::Report>(cookies.into_iter().map(|c| c.value).collect::<Vec<_>>())
+        };
+        // The only candidate needs no flag, even inside a container.
+        assert_eq!(read(None).unwrap(), ["shopping"]);
+
+        live.execute_batch(
+            "INSERT INTO moz_cookies VALUES('','a','default','.rakuten.co.jp','/',1800000000,1,0),
+              ('^userContextId=7','a','seven','.rakuten.co.jp','/',1800000000,1,0),
+              ('^userContextId=8','a','eight','.rakuten.co.jp','/',1800000000,1,0);",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("containers.json"),
+            r#"{"version":9,"identities":[{"userContextId":4,"public":true},{"userContextId":7,"name":"買い物"},{"userContextId":8,"name":"買い物"}]}"#,
+        )
+        .unwrap();
+        let error = read(None).unwrap_err().to_string();
+        assert!(
+            error.ends_with(r#""none" (0), "Shopping" (4), "買い物" (7), "買い物" (8)"#),
+            "{error}"
+        );
+        assert_eq!(read(Some("shopping")).unwrap(), ["shopping"]);
+        assert_eq!(read(Some("none")).unwrap(), ["default"]);
+        assert_eq!(read(Some("8")).unwrap(), ["eight"]);
+        let duplicate = read(Some("買い物")).unwrap_err().to_string();
+        assert!(
+            duplicate.ends_with(r#""買い物" (7), "買い物" (8)"#),
+            "{duplicate}"
+        );
+        assert!(read(Some("Work")).is_err());
     }
 
     #[test]

@@ -56,6 +56,9 @@ pub enum Accounts {
         /// Browser profile directory for --from, e.g. "Profile 1"
         #[arg(long, requires = "from")]
         profile: Option<String>,
+        /// Firefox container name or number for --from, e.g. Shopping ("none" for no container)
+        #[arg(long, requires = "from")]
+        container: Option<String>,
         /// Use an exported Netscape or JSON cookie file instead
         #[arg(long, conflicts_with = "from")]
         cookies: Option<PathBuf>,
@@ -113,6 +116,7 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
             target,
             from,
             profile: browser_profile,
+            container,
             cookies,
         } => {
             let (store, source, profile) = target.resolve(dir)?;
@@ -120,6 +124,7 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
                 (Some(browser), _) => Some(cookies::read(
                     browser,
                     browser_profile.as_deref(),
+                    container.as_deref(),
                     store.hosts(),
                 )?),
                 (None, Some(file)) => Some(
