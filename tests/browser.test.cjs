@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { setTimeout: sleep } = require('node:timers/promises');
 const { allowed, cookies, session } = require('../src/browser.cjs');
 
 const host = 'www.amazon.co.jp';
@@ -45,14 +46,33 @@ test('sign-in extensions reach desktop helpers and stay out of store sessions, w
     assert.deepEqual(options.ignoreDefaultArgs,['--disable-extensions','--disable-background-networking']);
     assert.equal(options.chromiumSandbox,true);
     context = await launch(dir,{...options,headless:true,args:['--enable-unsafe-extension-debugging']});
-    await context.route('https://**/*',route=>route.fulfill({contentType:'text/html',body:'<main>Orders</main>'}));
+    // The same URL shows orders only to a signed-in customer, as real stores do.
+    await context.route('https://**/*',async route=>{
+      const user = !expired && (await context.cookies(start)).find(c=>c.name==='user');
+      if (user) served.push(user.value);
+      await route.fulfill({contentType:'text/html',body:user?'<main id="orders">Orders</main>':'<main>Please sign in</main>'});
+    });
+    opened();
     return context;
   });
-  let user;
-  t.mock.method(require('node:readline/promises'),'createInterface',()=>({question:()=>user(),close(){}}));
-  const signIn = (name,action) => { user=action; return session({login:true,profile:path.join(root,name),browser:path.join(root,'browser'),start,hosts:[host],since:null}); };
+  let opened, expired = false, served = [];
+  const adapter = {signedIn:()=>!!document.querySelector('#orders')};
+  const signIn = async (name,action) => {
+    served = [];
+    const ready = new Promise(done=>{ opened=done; });
+    const saving = session({login:true,profile:path.join(root,name),browser:path.join(root,'browser'),start,hosts:[host],since:null},adapter);
+    saving.catch(()=>{});
+    if (action) { await ready; await action(); }
+    await saving;
+  };
   const read = name => fs.readFileSync(path.join(root,name,'session.json'),'utf8');
-  const visible = async () => context.pages().find(p=>p.url()===start).evaluate(()=>[document.cookie,localStorage.user]);
+  const storeTab = async () => {
+    for (;;) {
+      const tab = context.pages().find(p=>p.url()===start);
+      if (tab) { await tab.waitForLoadState(); return tab; }
+      await sleep(20);
+    }
+  };
 
   await signIn('first',async ()=>{
     const cdp = await context.browser().newBrowserCDPSession();
@@ -62,21 +82,117 @@ test('sign-in extensions reach desktop helpers and stay out of store sessions, w
     await welcome.goto(`chrome-extension://${id}/welcome.html`);
     const reply = await welcome.evaluate(()=>new Promise(done=>chrome.runtime.sendNativeMessage('com.example.vault',{},r=>done(r ?? chrome.runtime.lastError.message))));
     assert.deepEqual(reply,{ok:true});
-    await context.pages().find(p=>p.url()===start).evaluate(()=>{ document.cookie='user=first; path=/; max-age=9999; secure'; localStorage.user='first'; });
+    const tab = await storeTab();
+    await tab.evaluate(()=>{ document.cookie='user=first; path=/; max-age=9999; secure'; localStorage.user='first'; });
+    await tab.reload().catch(()=>{});
   });
   assert.match(read('first'),/"first"/);
   assert.doesNotMatch(read('first'),/vault-secret|chrome-extension/);
 
   await signIn('second',async ()=>{
-    assert.deepEqual(await visible(),['',undefined]);
-    await context.pages().find(p=>p.url()===start).evaluate(()=>{ document.cookie='user=second; path=/; max-age=9999; secure'; });
+    const tab = await storeTab();
+    assert.deepEqual(await tab.evaluate(()=>[document.cookie,localStorage.user]),['',undefined]);
+    await tab.evaluate(()=>{ document.cookie='user=second; path=/; max-age=9999; secure'; });
+    await tab.reload().catch(()=>{});
   });
   assert.doesNotMatch(read('second'),/first/);
 
-  // Signing in again starts from that account's own saved session.
-  await signIn('first',async ()=>assert.deepEqual(await visible(),['user=first','first']));
-  await assert.rejects(signIn('second',async ()=>{ throw Error('cancelled'); }),/cancelled/);
+  // Signing in again starts from that account's own saved session, which may still be valid.
+  await signIn('first');
+  assert.deepEqual(new Set(served),new Set(['first']));
+  assert.match(read('first'),/"first"/);
+  // Closing every tab cancels without touching the saved session.
+  expired = true;
+  await assert.rejects(signIn('second',async ()=>{ await storeTab(); for (const tab of context.pages()) await tab.close(); }),/Sign-in window closed/);
   assert.match(read('second'),/"second"/);
+  await assert.rejects(signIn('third',async ()=>{ await storeTab(); await context.close(); }),/Sign-in window closed/);
+  assert.equal(fs.existsSync(path.join(root,'third','session.json')),false);
+});
+
+test('a sign-in is saved only once a store tab has settled on the order history', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'purchases-detect-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const launch = chromium.launchPersistentContext.bind(chromium);
+  const orders = '<main id="orders">Orders</main>';
+  const probed = '<script>document.querySelector=new Proxy(document.querySelector,{apply(){ document.title="probed"; }});</script>';
+  let context, finishImage;
+  const image = new Promise(done=>{ finishImage=done; });
+  const pages = {
+    '/your-orders/orders':'<main>Welcome</main>',
+    '/form':orders+'<input type="password">',
+    '/loading':orders+'<img src="/slow.png">',
+    '/ap/signin':orders+probed,
+    '/p/ug-login-page/login.html':orders+probed,
+    '/done':orders,
+  };
+  const opened = new Promise(done=>t.mock.method(chromium,'launchPersistentContext',async (dir,options)=>{
+    context = await launch(dir,{...options,headless:true});
+    await context.route('https://**/*',async route=>{
+      const u = new URL(route.request().url());
+      if (u.pathname==='/slow.png') { await image; return route.fulfill({status:404}).catch(()=>{}); }
+      return route.fulfill({contentType:'text/html',headers:{'set-cookie':'user=me; Path=/; Secure; Max-Age=9999'},body:pages[u.pathname] ?? ''});
+    });
+    done();
+    return context;
+  }));
+  const state = path.join(root,'store','session.json');
+  let settled = false;
+  const saving = session({login:true,profile:path.join(root,'store'),browser:path.join(root,'browser'),start,hosts:[host],since:null},{signedIn:()=>!!document.querySelector('#orders')});
+  saving.then(()=>{ settled=true; },()=>{ settled=true; });
+  await opened;
+  const tab = await context.newPage();
+  for (const url of [`https://${host}/form`,`https://${host}/ap/signin`,`https://${host}/p/ug-login-page/login.html`,'https://unrelated.example/done',`https://${host}/loading`]) {
+    await tab.goto(url,{waitUntil:'commit'});
+    await sleep(900);
+    assert.equal(settled,false,url);
+    assert.notEqual(await tab.title(),'probed');
+  }
+  assert.equal(fs.existsSync(state),false);
+  // The page is already showing orders; it counts as soon as it finishes loading, in any tab.
+  finishImage();
+  const from = Date.now();
+  await saving;
+  assert.ok(Date.now()-from<5000);
+  assert.match(fs.readFileSync(state,'utf8'),/"user"/);
+});
+
+test('being signed in to another hosted Shopify shop does not count', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'purchases-shop-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const shopify = new Function(fs.readFileSync(path.join(__dirname,'../src/shopify.js'),'utf8')+';return shopify')();
+  const launch = chromium.launchPersistentContext.bind(chromium);
+  let context, opened;
+  t.mock.method(chromium,'launchPersistentContext',async (dir,options)=>{
+    context = await launch(dir,{...options,headless:true});
+    await context.route('https://**/*',route=>{
+      const u = new URL(route.request().url());
+      const to = target => route.fulfill({contentType:'text/html',body:`<script>location.replace(${JSON.stringify(target)})</script>`});
+      if (u.hostname==='shop.example') return to('https://shopify.com/111/account/orders');
+      if (u.pathname==='/111/account/orders' && !u.search) return to('https://shopify.com/authentication/111/login');
+      return route.fulfill({contentType:'text/html',headers:{'set-cookie':'user=me; Path=/; Secure; Max-Age=9999'},
+        body:u.pathname.endsWith('/login')?'<input type="email">':'<a href="/account/orders/1">Order</a>'});
+    });
+    opened();
+    return context;
+  });
+  for (const [name,start,hosts] of [
+    ['hosted','https://shopify.com/111/account/orders',['shopify.com']],
+    ['domain','https://shop.example/account',['shop.example','shopify.com','account.shop.example']],
+  ]) {
+    const ready = new Promise(done=>{ opened=done; });
+    let settled = false;
+    const saving = session({login:true,profile:path.join(root,name),browser:path.join(root,'browser'),start,hosts,since:null},shopify);
+    saving.then(()=>{ settled=true; },()=>{ settled=true; });
+    await ready;
+    const other = await context.newPage();
+    await other.goto('https://shopify.com/222/account/orders');
+    assert.equal(await other.evaluate(shopify.signedIn),true);
+    await sleep(1200);
+    assert.equal(settled,false,name);
+    await other.goto('https://shopify.com/111/account/orders?signed-in');
+    await saving;
+    assert.ok(fs.existsSync(path.join(root,name,'session.json')));
+  }
 });
 
 test('only the selected store receives exported cookies', () => {

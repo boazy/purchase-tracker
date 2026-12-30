@@ -228,10 +228,9 @@ pub fn run(
         .arg("-e")
         .arg(code)
         .arg(options.to_string())
-        .stdin(match (&cookies, login) {
-            (Some(_), _) => Stdio::piped(),
-            (None, true) => Stdio::inherit(),
-            (None, false) => Stdio::null(),
+        .stdin(match cookies {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -257,6 +256,7 @@ pub fn run(
                 "the store asked for human verification; sign in with `purchases account login` without --from or --cookies"
             }
             Some(15) => "the store returned an error page; try again later",
+            Some(16) => "the sign-in window was closed before your order history appeared",
             _ => "browser failed; check Chrome and the saved profile",
         };
         eyre::bail!(

@@ -274,6 +274,17 @@ test('Amazon.co.za: rand amounts', async () => {
   ]);
 });
 
+test('recognizes a signed-in order list', async () => {
+  for (const [html, expected] of [
+    [listPage({ years: [2024] }), true],
+    [listPage({ years: [2024], name: 'orderFilter' }), true],
+    ['<form name="signIn"><input type="email"></form>', false],
+  ]) {
+    await page.setContent(html);
+    assert.equal(await page.evaluate(amazon.signedIn), expected);
+  }
+});
+
 test('fails closed on unknown layouts and partial order details', async () => {
   const start = `${JP}/your-orders/orders`;
   const order = card({ id: '249-8888888-8888888', placed: '2024年6月1日', total: '￥3,000', details: '/your-orders/order-details?orderID=249-8888888-8888888', asins: ['B0GGGGGGG1', 'B0GGGGGGG2'] });

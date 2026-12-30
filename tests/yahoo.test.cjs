@@ -212,6 +212,20 @@ test('reports a signed-out history page as an authentication failure', async () 
   const signedOut = page(`<h1>注文履歴</h1><p>ご注文の履歴を見るにはログインが必要です</p>
     <a href="https://login.yahoo.co.jp/config/login?.src=shp&.done=${encodeURIComponent(START)}">ログインする</a>`);
   await assert.rejects(run({ listPages: { '/order-history/list': signedOut } }), /Store authentication required/);
+  const tab = await browser.newPage();
+  try {
+    for (const [content, expected] of [
+      [lists['/order-history/list'], true],
+      [page('<p>注文履歴はありません</p>'), true],
+      [signedOut, false],
+      [page(''), false],
+    ]) {
+      await tab.setContent(content);
+      assert.equal(await tab.evaluate(yahoo.signedIn), expected);
+    }
+  } finally {
+    await tab.close();
+  }
 });
 
 test('rejects an unrecognized history layout', async () => {

@@ -303,3 +303,10 @@ async function yahoo({ page, start, visit, emit, since }) {
     await scan(null);
   }
 }
+
+// Runs in the page. The signed-out page has the same URL and title, but no order history.
+yahoo.signedIn = () => {
+  const body = document.body.innerText;
+  return !/ログインが必要です/.test(body)
+    && (!!document.getElementById('ordhist') || /注文(履歴)?(は|が)(ありません|見つかりません)/.test(body));
+};

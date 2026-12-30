@@ -245,3 +245,12 @@ async function mercari({page, start, visit, emit, since}) {
       tax: tax === undefined ? undefined : String(tax)});
   }
 }
+
+// Runs in the page. Looks through open shadow roots for a purchase or the empty-history notice.
+mercari.signedIn = () => {
+  if (!/^\/mypage\/purchases(?:\/|$)/.test(location.pathname)) return false;
+  const found = root => [...root.querySelectorAll('*')].some(el => (el.shadowRoot && found(el.shadowRoot))
+    || (el.localName === 'a' && el.href && /^\/(?:shops\/)?transaction\/[A-Za-z0-9_-]+\/?$/.test(new URL(el.href).pathname))
+    || (!el.childElementCount && el.getClientRects().length > 0 && /(?:商品|取引|購入履歴)(?:は|が)(?:まだ)?ありません/.test(el.textContent)));
+  return found(document);
+};

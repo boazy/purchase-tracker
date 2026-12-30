@@ -289,3 +289,7 @@ async function rakuten({ page, start, visit, emit, since }) {
     if (!more) break;
   }
 }
+
+// Runs in the page. The order list, even when empty, is part of the state embedded for a member.
+rakuten.signedIn = () => Array.isArray(window.__INITIAL_STATE__?.orderListData?.orderList)
+  || [...document.querySelectorAll('script:not([src])')].some(s => /__INITIAL_STATE__[^]*"orderListData"\s*:\s*\{[^]*"orderList"\s*:\s*\[/.test(s.textContent));

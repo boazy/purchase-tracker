@@ -220,6 +220,24 @@ test('fails on an order card without a recognizable date', async t => {
   await assert.rejects(result, /Unknown AliExpress order card layout/);
 });
 
+test('recognizes a signed-in order list', async t => {
+  const browser = await chromium.launch({channel: 'chrome', headless: true});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  let body;
+  await page.route('**/*', route => route.fulfill({contentType: 'text/html', body}));
+  for (const [html, url, expected] of [
+    [list(ORDERS), START, true],
+    ['<div class="order-empty">No orders yet</div>', START, true],
+    ['<div class="loading"></div>', START, false],
+    ['<div class="comet-empty"></div>', 'https://www.aliexpress.com/', false],
+  ]) {
+    body = html;
+    await page.goto(url);
+    assert.equal(await page.evaluate(aliexpress.signedIn), expected);
+  }
+});
+
 test('treats an empty order list as no purchases', async t => {
   const browser = await chromium.launch({channel: 'chrome', headless: true});
   t.after(() => browser.close());

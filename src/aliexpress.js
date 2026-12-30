@@ -194,3 +194,7 @@ async function aliexpress({page, start, visit, emit, since}) {
     }
   }
 }
+
+// Runs in the page.
+aliexpress.signedIn = () => /\/order\//.test(location.pathname)
+  && !!document.querySelector('.order-item, .order-empty, [class*="order-empty"], .comet-empty');

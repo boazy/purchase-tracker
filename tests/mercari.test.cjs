@@ -221,6 +221,26 @@ test('treats a transaction without a price as a layout error', async () => {
   await assert.rejects(harvest(pages), /m10000000001 has no item price/);
 });
 
+test('recognizes a signed-in purchase list', async () => {
+  const tab = await browser.newPage();
+  try {
+    let body;
+    await tab.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body }));
+    for (const [html, url, expected] of [
+      [listPage(), START, true],
+      [listPage([], []), START, true],
+      [page('メルカリ', '<div class="skeleton"></div>'), START, false],
+      [page('ログイン', '<p>取引中の商品はありません</p>'), 'https://jp.mercari.com/signin', false],
+    ]) {
+      body = html;
+      await tab.goto(url);
+      assert.equal(await tab.evaluate(mercari.signedIn), expected);
+    }
+  } finally {
+    await tab.close();
+  }
+});
+
 test('accepts an empty history and rejects an unrecognised list', async () => {
   const empty = { '/mypage/purchases': listPage([], []) };
   assert.deepEqual((await harvest(empty)).lines, []);

@@ -242,6 +242,26 @@ test('fails closed when a detail page lacks the order data', async () => {
   await assert.rejects(run(routes), /234567-20241215-0000002 detail page has no item list/);
 });
 
+test('recognizes a signed-in order list', async () => {
+  const context = await browser.newContext();
+  try {
+    const empty = listHtml([], { page: 1, next: false, pages: 1, ordersFound: 0 });
+    for (const [html, expected] of [
+      [historyRoutes()[LIST(1)], true],
+      [empty, true],
+      [empty.replace('</head>', '<script>delete window.__INITIAL_STATE__;</script></head>'), true],
+      [`<html><head>${stateScript({ user: { isLoggedIn: false } })}</head><body>ログイン</body></html>`, false],
+      ['<html><body>楽天会員ログイン</body></html>', false],
+    ]) {
+      const page = await context.newPage();
+      await page.setContent(html);
+      assert.equal(await page.evaluate(rakuten.signedIn), expected);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test('fails closed when the list page layout is unknown', async () => {
   const routes = { [LIST(1)]: '<!doctype html><html><body><div class="order-card">注文番号：123</div></body></html>' };
   await assert.rejects(run(routes), /order list page 1 has no orderListData.orderList/);

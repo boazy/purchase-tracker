@@ -375,3 +375,6 @@ async function amazon({ page, start, visit, emit, since }) {
     }
   }
 }
+
+// Runs in the page. Only a signed-in order list offers the year filter.
+amazon.signedIn = () => !!document.querySelector('select[name="timeFilter"] option[value^="year-"], select[name="orderFilter"] option[value^="year-"], select#time-filter option[value^="year-"], select#orderFilter option[value^="year-"]');

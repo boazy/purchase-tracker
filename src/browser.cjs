@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
 const { chromium } = require('playwright-core');
 
 // Parse cookies copied by `--from` or exported by the user, keeping those the store would receive.
@@ -45,7 +46,50 @@ const FAILURES = {
   'Unexpected order page domain':13,
   'Store asked for human verification':14,
   'Store returned an error page':15,
+  'Sign-in window closed':16,
 };
+
+const SIGN_IN = /\/(?:ap\/signin|login|signin)(?:\.html)?(?:[/?#]|$)/i;
+const POLL = 250;
+
+// Shopify hosts every shop's accounts on one domain, told apart by the ID in the path.
+function hostedShop(url) {
+  const u = new URL(url);
+  return u.hostname === 'shopify.com' ? u.pathname.match(/^\/(?:authentication\/)?(\d+)(?:\/|$)/)?.[1] : undefined;
+}
+
+// Resolves once any tab of this store shows a fully loaded order history on two consecutive polls.
+async function signedIn(context, page, start, hosts, marker) {
+  // A shop registered by its own domain reveals its ID where its account page first redirects.
+  let shop = hostedShop(start);
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame() && URL.canParse(frame.url())) shop ??= hostedShop(frame.url());
+  });
+  // The user may navigate away or retry before this finishes loading.
+  page.goto(start,{waitUntil:'commit'}).catch(() => {});
+  const probe = `document.readyState === 'complete'
+    && ![...document.querySelectorAll('input[type=password]')].some(e => e.getClientRects().length)
+    && !!(${marker})()`;
+  let previous = new Map();
+  for (;;) {
+    const tabs = context.pages();
+    // Chrome keeps running on macOS after its last window closes.
+    if (!tabs.length) throw Error('Sign-in window closed');
+    const current = new Map();
+    await Promise.all(tabs.map(async tab => {
+      const url = tab.url();
+      // Never run code in sign-in pages, extensions or other sites.
+      if (!URL.canParse(url) || !allowed(url, hosts) || SIGN_IN.test(url)) return;
+      if (new URL(url).hostname === 'shopify.com' && (!shop || hostedShop(url) !== shop)) return;
+      // A tab that is navigating may not answer; it must not hold up the others.
+      const ready = await Promise.race([tab.evaluate(probe).catch(() => false), sleep(1000, false)]);
+      if (ready && tab.url() === url) current.set(tab, url);
+    }));
+    for (const [tab, url] of current) if (previous.get(tab) === url) return;
+    previous = current;
+    await sleep(POLL);
+  }
+}
 
 const EMPTY = {cookies:[],origins:[]};
 
@@ -80,20 +124,19 @@ async function session(options, adapter, orderLink) {
     }
     const page = await context.newPage();
     if (interactive) {
-      await page.goto(start,{waitUntil:'domcontentloaded'});
-      const terminal = require('node:readline/promises').createInterface({input:process.stdin,output:process.stderr});
-      try { await terminal.question('Extensions you install in this window, such as a password manager, are kept for later sign-ins.\nSign in, open order history, then press Enter here to save the session: '); }
-      finally { terminal.close(); }
+      console.error('Sign in to the store in the Chrome window. The session is saved and the window closes as soon as your order history appears.\nInstall any extension you want, such as a password manager, before signing in; it is kept for later sign-ins. Close the window to cancel.');
+      await signedIn(context, page, start, hosts, adapter.signedIn);
+      console.error('Signed in. Saving the session...');
     }
     const visit = async url => {
       const next = new URL(url, start).href;
       if (!allowed(next,hosts)) throw Error('Unexpected order page domain');
       const response = await page.goto(next, {waitUntil:'domcontentloaded',timeout:45000});
       if (/\/(?:captcha|challenge)(?:[/?#]|$)/i.test(page.url()) || await page.locator('#captchacharacters:visible').count()) throw Error('Store asked for human verification');
-      if (!allowed(page.url(), hosts) || /\/(?:ap\/signin|login|signin)(?:[/?#]|$)/i.test(page.url()) || await page.locator('input[type=password]:visible').count()) throw Error('Store authentication required');
+      if (!allowed(page.url(), hosts) || SIGN_IN.test(page.url()) || await page.locator('input[type=password]:visible').count()) throw Error('Store authentication required');
       if (!response?.ok()) throw Error('Store returned an error page');
     };
-    await visit(start);
+    if (!interactive) await visit(start);
     const seen = new Set();
     const emit = async (line, url) => {
       if (url) line.order_url = orderLink(url, hosts);

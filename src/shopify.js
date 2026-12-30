@@ -388,3 +388,7 @@ async function shopify({page, start, visit, emit, since}) {
     page.off('requestfailed', onDone);
   }
 }
+
+// Runs in the page. Storefront themes and hosted accounts differ, so accept anything only a customer sees.
+shopify.signedIn = () => /\/account(?:\/(?:orders|profile))?\/?$/.test(location.pathname)
+  && !!document.querySelector('a[href*="/account/orders/"], a[href*="/account/logout"], form[action*="/account/logout"], a[href*="/account/addresses"], a[href*="/account/profile"]');

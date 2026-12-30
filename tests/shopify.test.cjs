@@ -174,6 +174,26 @@ test('unknown account layout is an error', async () => {
   await assert.rejects(run(routes, `${shop}/account`), /Unknown Shopify account layout/);
 });
 
+test('recognizes a signed-in account', async () => {
+  const page = await browser.newPage();
+  try {
+    let body;
+    await page.route('**/*', route => route.fulfill({contentType: 'text/html', body}));
+    const signedIn = layout('<h2>Order history</h2>');
+    for (const [html, url, expected] of [
+      [signedIn, `${shop}/account`, true],
+      ['<a href="/12345/account/orders/5001">Order</a>', 'https://shopify.com/12345/account/orders', true],
+      [signedIn, `${shop}/`, false],
+      ['<a href="/account/login">Log in</a>', `${shop}/account`, false],
+      ['<a href="/account/profile">Profile</a>', `${shop}/account/login`, false],
+    ]) {
+      body = html;
+      await page.goto(url);
+      assert.equal(await page.evaluate(shopify.signedIn), expected);
+    }
+  } finally { await page.close(); }
+});
+
 test('classic account without orders yields nothing', async () => {
   const routes = {[`${shop}/account`]: layout(`<h2>Order history</h2><p>You haven't placed any orders yet.</p><a href="/account/addresses">View addresses (0)</a>`)};
   assert.deepEqual((await run(routes, `${shop}/account`)).lines, []);
