@@ -26,26 +26,29 @@ test('only the selected store receives exported cookies', () => {
   ];
   for (const text of [JSON.stringify(exported), JSON.stringify({cookies:exported}),
       '# Netscape HTTP Cookie File\n#HttpOnly_.amazon.co.jp\tTRUE\t/\tTRUE\t0\tlang\tja\n']) {
-    const result = cookies(text,host);
+    const result = cookies(text,[host]);
     assert.equal(result.length,1);
-    assert.equal(result[0].domain,host);
+    assert.equal(result[0].domain,'.amazon.co.jp');
     assert.equal(result[0].value,'ja');
     assert.equal(result[0].secure,true);
   }
-  assert.throws(()=>cookies('{invalid',host),/^Error: Cookie file is not valid JSON$/);
-  assert.throws(()=>cookies(JSON.stringify(exported),'example.com'));
+  assert.throws(()=>cookies('{invalid',[host]),/^Error: Cookie file is not valid JSON$/);
+  assert.throws(()=>cookies(JSON.stringify(exported),['example.com']));
+  const scoped = [{domain:'amazon.co.jp',name:'parent-only',value:'x'},{domain:host,name:'exact',value:'y'}];
+  assert.deepEqual(cookies(JSON.stringify(scoped),[host]).map(c=>c.name),['exact']);
   for (const url of ['http://www.amazon.co.jp/', 'https://www.amazon.co.jp.evil.net/', 'https://example.org@www.amazon.co.jp/', 'https://www.amazon.co.jp:1234/']) assert.equal(allowed(url,[host]),false);
 });
 
 test('a headless sync restores local session state, blocks login redirects and leaves the saved profile intact', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(),'purchases-session-'));
   t.after(()=>fs.rmSync(profile,{recursive:true,force:true}));
-  const file=path.join(profile,'test.cookies');
-  fs.writeFileSync(file,JSON.stringify([{domain:host,name:'lang',value:'ja'}]));
+  // __Host- cookies are rejected by Chrome unless they stay bound to the exact host.
+  const copied=JSON.stringify([{domain:host,name:'__Host-lang',value:'ja'},{domain:'.amazon.co.jp',name:'shared',value:'1'}]);
   const launch=chromium.launch.bind(chromium);
   let signedIn=true;
   // Intercept HTTPS in the real browser, without contacting an account.
   t.mock.method(chromium,'launch', async options=>{
+    assert.equal(options.headless,true);
     const browser=await launch(options);
     const create=browser.newContext.bind(browser);
     browser.newContext=async options=>{
@@ -57,15 +60,16 @@ test('a headless sync restores local session state, blocks login redirects and l
   });
   const options={profile,start,hosts:[host],since:null,login:false};
   const adapter=async ({page,visit})=>{
-    assert.equal(await page.evaluate(()=>document.cookie),'lang=ja');
+    assert.deepEqual((await page.evaluate(()=>document.cookie)).split('; ').sort(),['__Host-lang=ja','shared=1']);
     await assert.rejects(visit('https://example.org/orders'),/Unexpected/);
   };
-  await session({...options,file},adapter);
+  await session({...options,login:true,cookies:copied},adapter);
   const state=path.join(profile,'session.json');
   assert.equal(fs.statSync(state).mode&0o777,0o600);
   await session(options,adapter);
   const saved=fs.readFileSync(state);
   signedIn=false;
   await assert.rejects(session(options,adapter),/authentication required/);
+  await assert.rejects(session({...options,login:true,cookies:copied},adapter),/authentication required/);
   assert.deepEqual(fs.readFileSync(state),saved);
 });

@@ -1,9 +1,9 @@
 mod browser;
 mod config;
+mod cookies;
 mod enrich;
 mod ledger;
 mod mail;
-mod native;
 mod rates;
 mod rpc;
 mod schedule;
@@ -29,8 +29,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install the pinned Playwright runtime under XDG data (requires npm and Google Chrome)
-    BrowserInstall,
     /// Manage store profiles and list registered sources
     #[command(subcommand)]
     Account(sync::Accounts),
@@ -128,15 +126,12 @@ fn main() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    if matches!(cli.command, Command::BrowserInstall) {
-        return browser::install(&dir);
-    }
     let mut db = Connection::open(dir.join("purchases.db"))?;
     ledger::init(&mut db)?;
     match cli.command {
         Command::Account(action) => sync::accounts(&db, &dir, action)?,
         Command::Sync(args) => sync::run(&mut db, &cfg, &dir, args)?,
-        Command::BrowserInstall | Command::Schedule(_) => unreachable!(),
+        Command::Schedule(_) => unreachable!(),
         Command::Ask {
             question,
             search,

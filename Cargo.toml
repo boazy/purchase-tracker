@@ -4,17 +4,25 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 eyre = "0.6"
-getrandom = {version = "0.4", features = ["std"]}
+getrandom = { version = "0.4", features = ["std"] }
 jiff = { version = "1.1", features = ["serde"] }
+pbkdf2 = "0.13.0"
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 rust_decimal = { version = "1", default-features = false, features = ["std", "serde-with-str"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha1 = "0.11.0"
+sha2 = "0.11.3"
 tempfile = "3"
 toml = "1.2"
 unicode-normalization = "0.1"
 url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7.0"

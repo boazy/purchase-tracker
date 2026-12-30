@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
 
-// Accept only an explicit export. Never read a desktop browser's profile or keychain.
-function cookies(text, host) {
+// Parse cookies copied by `--from` or exported by the user, keeping those the store would receive.
+function cookies(text, hosts) {
   function parse(input) {
     try { return JSON.parse(input); }
     catch { throw Error('Cookie file is not valid JSON'); }
@@ -18,14 +18,13 @@ function cookies(text, host) {
     });
   const result = [];
   for (const c of Array.isArray(raw) ? raw : raw.cookies) {
-    const domain = c.domain.toLowerCase().replace(/^\./, '');
-    if (domain !== host && !host.endsWith('.' + domain)) continue;
+    const domain = c.domain.toLowerCase();
+    if (!hosts.some(host => domain.startsWith('.') ? ('.' + host).endsWith(domain) : host === domain)) continue;
     const expiry = c.expirationDate ?? c.expires ?? -1;
     if (expiry > 0 && expiry <= Date.now()/1000) continue;
     if (!c.name || typeof c.value !== 'string') throw Error('Invalid cookie');
     const sameSite = ({strict:'Strict', lax:'Lax', none:'None', no_restriction:'None'})[c.sameSite?.toLowerCase()];
-    // Narrow parent domains to this exact store for imported sessions.
-    result.push({domain: host, path: c.path || '/', name:c.name, value:c.value,
+    result.push({domain, path: c.path || '/', name:c.name, value:c.value,
       secure:true, httpOnly:!!c.httpOnly, expires:expiry > 0 ? expiry : -1, sameSite});
   }
   if (!result.length) throw Error('No matching cookies');
@@ -38,18 +37,20 @@ function allowed(url, hosts) {
 }
 
 async function session(options, adapter, orderLink) {
-  const {login, profile, start, hosts, since, file} = options;
+  const {login, profile, start, hosts, since, cookies: copied} = options;
   const state = path.join(profile, 'session.json');
   fs.mkdirSync(profile, {recursive:true,mode:0o700});
-  const browser = await chromium.launch({channel: 'chrome',headless:!login});
+  // Copied cookies are checked headlessly, the same way a later sync will use them.
+  const interactive = login && !copied;
+  const browser = await chromium.launch({channel: 'chrome',headless:!interactive});
   try {
-    const context = await browser.newContext({storageState: !file && fs.existsSync(state) ? state : undefined});
-    if (file) {
-      try { await context.addCookies(cookies(fs.readFileSync(file,'utf8'),new URL(start).hostname)); }
+    const context = await browser.newContext({storageState: !copied && fs.existsSync(state) ? state : undefined});
+    if (copied) {
+      try { await context.addCookies(cookies(copied, hosts)); }
       catch { throw Error('Cannot import cookies for this store'); }
     }
     const page = await context.newPage();
-    if (login) {
+    if (interactive) {
       await page.goto(start,{waitUntil:'domcontentloaded'});
       const terminal = require('node:readline/promises').createInterface({input:process.stdin,output:process.stderr});
       try { await terminal.question('Sign in, open order history, then press Enter here to save the session: '); }

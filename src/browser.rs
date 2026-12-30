@@ -4,6 +4,7 @@ use jiff::civil::Date;
 use serde_json::json;
 use std::{
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -29,6 +30,9 @@ impl StoreAccount {
 }
 
 impl Store {
+    pub fn hosts(&self) -> &[String] {
+        &self.hosts
+    }
     pub fn account(&self, label: &crate::sync::Account) -> StoreAccount {
         StoreAccount(format!("{}:{}", self.key.0, label.as_str()))
     }
@@ -157,28 +161,42 @@ impl Store {
     }
 }
 
-fn runtime(dir: &Path) -> PathBuf {
-    dir.join("browser-runtime")
-}
-
-pub fn install(dir: &Path) -> Result<()> {
-    let runtime = runtime(dir);
+/// Returns the directory holding Playwright, installing the pinned version when it is missing
+/// or differs from the one this build expects.
+fn runtime(dir: &Path) -> Result<PathBuf> {
+    let lock = include_bytes!("../package-lock.json");
+    let runtime = dir.join("browser-runtime");
+    let locked = runtime.join("package-lock.json");
+    if runtime.join("node_modules/playwright-core").is_dir()
+        && fs::read(&locked).is_ok_and(|found| found == lock)
+    {
+        return Ok(runtime);
+    }
+    eprintln!("Setting up Playwright to control Google Chrome...");
     fs::create_dir_all(&runtime)?;
     fs::write(
         runtime.join("package.json"),
         include_bytes!("../package.json"),
     )?;
-    fs::write(
-        runtime.join("package-lock.json"),
-        include_bytes!("../package-lock.json"),
-    )?;
+    fs::write(&locked, lock)?;
     let status = Command::new("npm")
-        .current_dir(runtime)
+        .current_dir(&runtime)
         .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .stdin(Stdio::null())
+        .stdout(io::stderr())
         .status()
         .wrap_err("install Node.js 20+ and npm")?;
-    ensure!(status.success(), "browser runtime installation failed");
-    Ok(())
+    ensure!(status.success(), "Playwright setup failed");
+    Ok(runtime)
+}
+
+pub enum Access<'a> {
+    /// Reuse the saved session to read orders.
+    Sync { since: Option<Date> },
+    /// Open Chrome for the user to sign in, then save the session.
+    SignIn,
+    /// Save a session from copied cookies if the store accepts them.
+    Cookies(&'a str),
 }
 
 pub fn run(
@@ -186,20 +204,19 @@ pub fn run(
     store: &Store,
     profile: &Path,
     source: &StoreAccount,
-    since: Option<Date>,
-    login: bool,
-    file: Option<&Path>,
+    access: Access,
 ) -> Result<Vec<Purchase>> {
-    let cwd = runtime(dir);
-    ensure!(
-        cwd.join("node_modules/playwright-core").is_dir(),
-        "run `purchases browser-install` first (requires Chrome and Node.js 20+)"
-    );
-    let file = file.map(fs::canonicalize).transpose()?;
-    let options = json!({"login":login,"file":file,"profile":profile,"start":store.start.as_str(),"hosts":store.hosts,"since":since});
+    let cwd = runtime(dir)?;
+    let (since, login, cookies) = match access {
+        Access::Sync { since } => (since, false, None),
+        Access::SignIn => (None, true, None),
+        Access::Cookies(text) => (None, true, Some(text)),
+    };
+    // `cookies` only announces that they follow on stdin; arguments are visible to other processes.
+    let options = json!({"login":login,"cookies":cookies.is_some(),"profile":profile,"start":store.start.as_str(),"hosts":store.hosts,"since":since});
     // Only trusted bundled code is evaluated. Never interpolate URLs or account input.
     let code = format!(
-        "{}\n{}\n{}\nsession(JSON.parse(process.argv[1]),{},orderLink).catch(failSession);",
+        "{}\n{}\n{}\nconst options=JSON.parse(process.argv[1]);\nif(options.cookies) options.cookies=fs.readFileSync(0,'utf8');\nsession(options,{},orderLink).catch(failSession);",
         include_str!("browser.cjs"),
         include_str!("links.js"),
         store.script,
@@ -211,13 +228,27 @@ pub fn run(
         .arg("-e")
         .arg(code)
         .arg(options.to_string())
+        .stdin(match (&cookies, login) {
+            (Some(_), _) => Stdio::piped(),
+            (None, true) => Stdio::inherit(),
+            (None, false) => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    if login {
-        command.stdin(Stdio::inherit());
+    let mut child = command.spawn().wrap_err("starting browser bridge")?;
+    if let (Some(text), Some(mut stdin)) = (cookies, child.stdin.take()) {
+        match stdin.write_all(text.as_bytes()) {
+            // The exit status explains why the bridge stopped reading.
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
+            _ => {}
+        }
     }
-    let output = command.output().wrap_err("starting browser bridge")?;
+    let output = child.wait_with_output()?;
     if !output.status.success() {
         let reason = match output.status.code() {
+            Some(10) if cookies.is_some() => {
+                "the store did not accept the copied cookies; sign in with `purchases account login` without --from or --cookies"
+            }
             Some(10) => "session expired or login required; run account login again",
             Some(11) => "cannot import cookies for this store",
             Some(12) => "order page could not be parsed; check store layout and login",
@@ -234,19 +265,6 @@ pub fn run(
         .split(|b| *b == b'\n')
         .filter(|l| !l.is_empty())
         .map(|line| purchase(serde_json::from_slice(line)?, source))
-        .collect()
-}
-
-pub fn imported(
-    store: &Store,
-    source: &StoreAccount,
-    profile: &crate::sync::ProfileId,
-    since: Option<Date>,
-) -> Result<Vec<Purchase>> {
-    let options = json!({"start":store.start.as_str(),"hosts":store.hosts,"since":since});
-    crate::native::run(profile.as_str(), &options, store.script, store.adapter)?
-        .into_iter()
-        .map(|row| purchase(row, source))
         .collect()
 }
 
