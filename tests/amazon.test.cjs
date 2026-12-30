@@ -75,7 +75,7 @@ const detailsPage = ({ id, date, shipments, summary }) => `
   </div></div></div>
 </div></body></html>`;
 
-async function run({ start, pages, since = null, saved }) {
+async function run({ start, pages, since = null, saved, changes = {} }) {
   const visited = [];
   const record = recorder(saved);
   const emitted = [];
@@ -83,6 +83,19 @@ async function run({ start, pages, since = null, saved }) {
     const html = pages[url];
     if (html === undefined) throw new Error(`unexpected visit ${url}`);
     await page.setContent(html);
+    // Real pages select the requested filter and number their pages.
+    const query = new URL(url).searchParams;
+    await page.evaluate(({ filter, number }) => {
+      const select = document.querySelector('select');
+      if (select && filter) select.value = filter;
+      const first = document.querySelector('.a-pagination .a-normal');
+      if (!first) return;
+      const more = document.querySelector('.a-last a') ? 1 : 0;
+      const numbers = Array.from({ length: number + more }, (_, i) => `<li class="${i + 1 === number ? 'a-selected' : 'a-normal'}">${i + 1}</li>`);
+      first.outerHTML = numbers.join('');
+    }, { filter: query.get('timeFilter') ?? query.get('orderFilter'), number: Number(query.get('startIndex') ?? 0) / 10 + 1 });
+    const change = changes[url]?.shift();
+    if (change) await page.evaluate(change);
   };
   await show(start);
   await amazon({
@@ -291,6 +304,56 @@ test('recognizes a signed-in order list', async () => {
   }
 });
 
+test('reads Amazon Fresh orders with row totals and refunded items', async () => {
+  const start = `${JP}/your-orders/orders`;
+  const id = '503-7777777-7777777';
+  const href = `/uff/your-account/order-details?orderID=${id}`;
+  const list = listPage({ years: [2024], cards: [card({ id, placed: '2024年6月1日', total: '￥1,700', details: href, asins: ['B0FFFFFFF1', 'B0FFFFFFF2', 'B0FFFFFFF3'] })] });
+  const row = (asin, title, qty, total, refunded) => `<div id="${asin}-item-grid-row" class="a-row"><div class="a-row">
+    <div class="a-column a-span6"><a class="a-link-normal a-text-normal" href="/dp/${asin}">${title}</a></div>
+    <div class="a-column a-span1 a-text-center">${qty}</div><div class="a-column a-span2"><span id="${asin}-item-total-price">${total}</span></div></div>
+    ${refunded ? `<div class="a-box ufpo-item-status"><span>${refunded}</span> <span>-¥300</span></div>` : ''}</div>`;
+  const sum = (label, value) => `<div class="a-row"><div class="a-column"><dt>${label}</dt></div><div class="a-column"><dd><span>${value}</span></dd></div></div>`;
+  const details = `<html><body><script>const other = '111-1111111-1111111';</script><div>Order# ${id}</div>
+    <dl class="ufpo-order-summary-list">${sum('Item(s) Subtotal:', '¥1,700')}${sum('Delivery Fee:', '¥390')}</dl>
+    <div hidden class="ufpo-item-list-table">${row('B0FFFFFFF1', 'Milk', 2, '¥500')}${row('B0FFFFFFF2', 'Ham', 1, '¥300', 'Refunded (1)')}${row('B0FFFFFFF3', 'Rice', 3, '¥900', 'Cancelled (1)')}</div></body></html>`;
+  const read = async (html) => (await run({ start, pages: { [start]: list, [`${start}?timeFilter=year-2024`]: list, [`${JP}${href}`]: html } })).emitted
+    .map(({ title, quantity, total, status }) => [title, quantity, total, status]);
+  assert.deepEqual(await read(details), [['Milk', 2, '500', undefined], ['Ham', 1, '300', 'refunded'], ['Rice', 3, '900', undefined]]);
+  // Row totals are net of the discount, so a gap of exactly that size is not a missing item.
+  const discounted = details.replace('Refunded (1)', '')
+    .replace('¥1,700', '¥2,300').replace('</dl>', `${sum('Deals &amp; Discounts', '-¥600')}</dl>`);
+  assert.equal((await read(discounted)).length, 3);
+  await assert.rejects(read(discounted.replace('-¥600', '-¥1')), /differ from subtotal/);
+  // Other orders link to a page that holds the items.
+  const items = `/uff/your-account/order-details/fopo?orderID=${id}&page=itemmod`;
+  const preview = details.replace(/<div hidden.*<\/div>/s, `<a id="ufpo-view-item-details" href="${items}">View all</a>`);
+  const { emitted } = await run({ start, pages: { [start]: list, [`${start}?timeFilter=year-2024`]: list, [`${JP}${href}`]: preview, [`${JP}${items}`]: details } });
+  assert.equal(emitted.length, 3);
+  // Items of another order, or of an unknown one, must not be recorded under this order.
+  for (const [number, reason] of [['503-1111111-1111111', /shows order 503-1111111-1111111/], ['', /shows order none/]]) {
+    const wrong = details.replace(`Order# ${id}`, number);
+    await assert.rejects(run({ start, pages: { [start]: list, [`${start}?timeFilter=year-2024`]: list, [`${JP}${href}`]: preview, [`${JP}${items}`]: wrong } }), reason);
+  }
+});
+
+test('reloads incomplete list and detail pages instead of losing orders', async () => {
+  const start = `${JP}/your-orders/orders`;
+  const url = `${start}?timeFilter=year-2024`;
+  const id = '249-8888888-8888888';
+  const detailsUrl = `${JP}/your-orders/order-details?orderID=${id}`;
+  const list = listPage({ years: [2024], next: '', cards: [card({ id, placed: '2024年6月1日', total: '￥1,000', details: `/your-orders/order-details?orderID=${id}` })] });
+  const pages = { [start]: list, [url]: list, [detailsUrl]: detailsPage({ id, date: '2024年6月1日', shipments: [{ status: '', items: [{ asin: 'B0GGGGGGG1', title: 'A', price: '￥1,000' }] }], summary: [] }) };
+  const cut = `document.querySelector('.a-pagination').insertAdjacentHTML('beforeend', '<li>2</li>')`;
+  const { emitted, visited } = await run({ start, pages, changes: {
+    [url]: [cut, `document.querySelector('select').value = 'months-3'`],
+    [detailsUrl]: [`document.querySelector('[data-component="orderId"]').textContent = '249-1111111-1111111'`],
+  } });
+  assert.equal(emitted.length, 1);
+  assert.deepEqual(visited, [url, url, url, detailsUrl, detailsUrl]);
+  await assert.rejects(run({ start, pages, changes: { [url]: [cut, cut, cut] } }), /year-2024 page 1 has no link to the next of 2 pages/);
+});
+
 test('fails closed on unknown layouts and partial order details', async () => {
   const start = `${JP}/your-orders/orders`;
   const order = card({ id: '249-8888888-8888888', placed: '2024年6月1日', total: '￥3,000', details: '/your-orders/order-details?orderID=249-8888888-8888888', asins: ['B0GGGGGGG1', 'B0GGGGGGG2'] });
@@ -304,7 +367,11 @@ test('fails closed on unknown layouts and partial order details', async () => {
   await assert.rejects(run({ start, pages: { [start]: '<html><body><div class="order-card">?</div></body></html>' } }), /time filter not found/);
   await assert.rejects(run({ start, pages: { ...base, [detailsUrl]: details([itemA]) } }), /missing items B0GGGGGGG2/);
   await assert.rejects(run({ start, pages: { ...base, [detailsUrl]: details([itemA, { ...itemB, price: '' }]) } }), /has no price/);
-  await assert.rejects(run({ start, pages: { ...base, [detailsUrl]: details([itemA, itemB], [['商品の小計:', '￥3,500']]) } }), /differ from subtotal/);
+  await assert.rejects(run({ start, pages: { ...base, [detailsUrl]: details([itemA, itemB], [['商品の小計:', '￥4,000']]) } }), /differ from subtotal/);
+  for (const charged of ['￥2,900', '￥3,001']) {
+    const { emitted } = await run({ start, pages: { ...base, [detailsUrl]: details([itemA, itemB], [['商品の小計:', charged]]) } });
+    assert.deepEqual(emitted.map((line) => line.total), ['1000', '2000']);
+  }
   await assert.rejects(run({ start, pages: { ...base, [detailsUrl]: '<html><body>maintenance</body></html>' } }), /shows order none/);
   const noDate = listPage({ years: [2024], cards: [card({ id: '249-8888888-8888888', placed: '不明', total: '￥3,000' })] });
   await assert.rejects(run({ start, pages: { [start]: noDate, [`${JP}/your-orders/orders?timeFilter=year-2024`]: noDate } }), /without parseable date/);

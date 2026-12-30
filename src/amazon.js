@@ -131,8 +131,10 @@ async function amazon({ page, start, visit, emit, since, progress }) {
         name: select.getAttribute('name') || (select.id === 'orderFilter' ? 'orderFilter' : 'timeFilter'),
         action: select.form ? select.form.getAttribute('action') : null,
         values: [...select.options].map((option) => option.value),
+        selected: select.value,
       },
-      paginated: !!document.querySelector('.a-pagination'),
+      active: Number(clean(document.querySelector('.a-pagination li.a-selected')?.textContent)) || null,
+      last: Math.max(0, ...[...document.querySelectorAll('.a-pagination li')].map((li) => Number(clean(li.textContent)) || 0)),
       next: next && next.getAttribute('href'),
       cards: cards.map((card) => {
         const header = card.querySelector('.order-header, .order-info, .a-box.order-header');
@@ -197,7 +199,19 @@ async function amazon({ page, start, visit, emit, since, progress }) {
         status: statusOf(box),
       };
     });
-    let summaryRows = [...document.querySelectorAll('[data-component="chargeSummary"] .od-line-item-row, #od-subtotals .a-row, #subtotals-marketplace-table tr')];
+    // Amazon Fresh lists its items in a table that states the total of each row.
+    for (const row of document.querySelectorAll('.ufpo-item-list-table [id$="-item-grid-row"]')) {
+      const link = row.querySelector('a.a-text-normal[href*="/dp/"], a.a-text-normal[href*="/gp/product/"]');
+      const qty = text(row, '.a-span1.a-text-center');
+      const change = clean(row.querySelector('.ufpo-item-status')?.textContent).match(/(refunded|返金済み?|cancelled|キャンセル済み?)\s*[(（]\s*(\d+)/i);
+      lines.push({
+        title: clean(link?.textContent), href: link && link.getAttribute('href'), rowTotal: true,
+        price: text(row, '[id$="-item-total-price"]'), qty: qty ?? '', text: '', seller: null,
+        // A partly refunded or cancelled row still holds a purchase.
+        status: change && change[2] === qty ? change[1] + (/^返金/.test(change[1]) ? '済み' : '') : null,
+      });
+    }
+    let summaryRows = [...document.querySelectorAll('[data-component="chargeSummary"] .od-line-item-row, #od-subtotals .a-row, #subtotals-marketplace-table tr, .ufpo-order-summary-list > .a-row')];
     if (!lines.length) {
       // Classic digital order summary: an "items ordered / price" table.
       const header = [...document.querySelectorAll('tr')].find((tr) => !tr.querySelector('tr') && /items ordered|注文した商品|注文商品|bestellte artikel|articles commandés|productos pedidos|articoli ordinati|bestelde artikelen/i.test(clean(tr.textContent))
@@ -223,7 +237,10 @@ async function amazon({ page, start, visit, emit, since, progress }) {
     }
     return {
       id: text(document, '[data-component="orderId"], #orderIdInfo'),
-      page: clean(document.body ? document.body.textContent : ''),
+      // Scripts in the page can mention other orders.
+      page: clean(document.body ? document.body.innerText : ''),
+      url: location.href,
+      itemsPage: document.querySelector('a#ufpo-view-item-details')?.getAttribute('href'),
       lines,
       summary,
     };
@@ -240,18 +257,31 @@ async function amazon({ page, start, visit, emit, since, progress }) {
   const listBase = new URL(first.filter.action || current, current);
   if (listBase.origin !== origin.origin) throw new Error(`amazon: off-site order history form ${listBase.href}`);
 
+  // A page that arrives incomplete would silently hide orders, so check it against its own year and page number.
+  const openList = async (url, filter, number) => {
+    for (let attempt = 1; ; attempt++) {
+      await go(url);
+      const list = await readList();
+      const problem = !list.filter ? 'has no time filter'
+        : list.filter.selected !== filter ? `shows ${list.filter.selected}`
+        : list.last && list.active !== number ? `shows page ${list.active}`
+        : list.last && !list.next && list.last !== number ? `has no link to the next of ${list.last} pages`
+        : null;
+      if (!problem) return list;
+      if (attempt === 3) throw new Error(`amazon: order list ${filter} page ${number} ${problem}`);
+    }
+  };
+
   const orders = new Map();
   const visited = new Set();
   for (const filter of filters) {
     const url = new URL(listBase.pathname, origin);
     url.searchParams.set(first.filter.name, filter.value);
     let next = url.href;
-    while (next) {
+    for (let number = 1; next; number++) {
       if (visited.has(next)) throw new Error(`amazon: pagination loop at ${next}`);
       visited.add(next);
-      await go(next);
-      const list = await readList();
-      if (!list.filter) throw new Error(`amazon: unrecognized order history page ${next}`);
+      const list = await openList(next, filter.value, number);
       if (!list.cards.length && list.next) throw new Error(`amazon: no orders parsed on paginated page ${next}`);
       let reachedCutoff = false;
       let reached = null;
@@ -288,9 +318,23 @@ async function amazon({ page, start, visit, emit, since, progress }) {
   progress.list({ total: orders.size });
   for (const order of orders.values()) {
     if (!progress.begin(order.id, order.date)) continue;
-    await go(order.details);
-    const details = await readDetails();
-    const shown = ((details.id && details.id.match(ID)) || details.page.match(ID) || [])[1];
+    const orderOn = (read) => ((read.id && read.id.match(ID)) || read.page.match(ID) || [])[1];
+    let details;
+    let shown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await go(order.details);
+      details = await readDetails();
+      shown = orderOn(details);
+      // Some Amazon Fresh orders only preview their items and list them on a page of their own.
+      if (shown === order.id && !details.lines.length && details.itemsPage) {
+        await go(details.itemsPage);
+        const items = await readDetails();
+        // This page may leave out the order number, but then its final address has to name the order.
+        shown = orderOn(items) || new URL(items.url).searchParams.get('orderID');
+        if (shown === order.id) details.lines = items.lines;
+      }
+      if (shown === order.id && details.lines.length) break;
+    }
     if (!shown || shown !== order.id) throw new Error(`amazon: details page for ${order.id} shows order ${shown || 'none'}`);
     if (!details.lines.length) throw new Error(`amazon: no items parsed for order ${order.id}`);
     const purchased = order.date;
@@ -311,6 +355,7 @@ async function amazon({ page, start, visit, emit, since, progress }) {
         if (match) quantity = Number(match[1]);
       }
       if (!(quantity > 0)) throw new Error(`amazon: invalid quantity for "${line.title}" in order ${order.id}`);
+      const minor = line.rowTotal ? price.minor : price.minor * quantity;
       const asin = line.href && (line.href.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/) || [])[1];
       const key = asin || `line-${index + 1}`;
       const count = (seen.get(key) || 0) + 1;
@@ -321,10 +366,10 @@ async function amazon({ page, start, visit, emit, since, progress }) {
         title: line.title,
         purchased,
         currency: price.currency,
-        total: formatMoney(price.minor * quantity, price.currency),
+        total: formatMoney(minor, price.currency),
         quantity,
         order_id: order.id,
-        minor: price.minor * quantity,
+        minor,
         asin,
       };
       if (line.seller) result.seller = line.seller;
@@ -363,7 +408,13 @@ async function amazon({ page, start, visit, emit, since, progress }) {
     }
     const settled = lines.every((line) => !['cancelled', 'returned', 'refunded'].includes(line.status));
     const sum = lines.reduce((acc, line) => acc + line.minor, 0);
-    if (subtotal != null && settled && sum !== subtotal) {
+    // Amazon may charge a little more or less than the prices it lists. A missed item or quantity
+    // shows as a subtotal that is higher by at least the price of one item.
+    const cheapest = Math.min(...lines.map((line) => line.minor / line.quantity));
+    // Row totals already include discounts, unlike the subtotal.
+    const discounted = details.lines[0].rowTotal ? discount || 0 : 0;
+    if (discounted) discount = null;
+    if (subtotal != null && settled && subtotal - discounted > sum && subtotal - discounted - sum >= cheapest) {
       throw new Error(`amazon: order ${order.id} item totals ${formatMoney(sum, currency)} differ from subtotal ${formatMoney(subtotal, currency)}`);
     }
     // Order-level charges belong to a line only when the order has exactly one line.
@@ -381,6 +432,9 @@ async function amazon({ page, start, visit, emit, since, progress }) {
     progress.end();
   }
 }
+
+// Amazon asks for the password again when a signed-in session appears in headless Chrome.
+amazon.visible = true;
 
 // Runs in the page. Only a signed-in order list offers the year filter.
 amazon.signedIn = () => !!document.querySelector('select[name="timeFilter"] option[value^="year-"], select[name="orderFilter"] option[value^="year-"], select#time-filter option[value^="year-"], select#orderFilter option[value^="year-"]');
