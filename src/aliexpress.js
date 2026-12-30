@@ -47,17 +47,16 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
   function money(text, fallback) {
     const value = text.replace(/[\u00a0\u202f\u2009]/g, ' ').trim();
     const numbers = value.match(/\d(?:[\d.,'’ ]*\d)?/g) ?? [];
-    if (numbers.length !== 1) throw Error('Unrecognized AliExpress amount');
+    if (numbers.length !== 1) throw Error(`Unrecognized AliExpress amount "${value}"`);
     const negative = /[-−]/.test(value);
     const symbol = value.replace(numbers[0], '').replace(/[-−+:]/g, '').replace(/\s+/g, '').toUpperCase();
     let currency = SYMBOLS[symbol];
     if (currency === undefined && /^[A-Z]{3}$/.test(symbol)) currency = symbol;
-    if (currency === undefined) throw Error('Unknown AliExpress currency');
+    if (currency === undefined) throw Error(`Unknown AliExpress currency in "${value}"`);
     currency ??= fallback;
-    if (!currency) throw Error('Ambiguous AliExpress currency');
+    if (!currency) throw Error(`Ambiguous AliExpress currency in "${value}"`);
     const m = /^(\d{1,3}(?:([ .,'’])\d{3})*|\d+)(?:([.,])(\d{1,2}))?$/.exec(numbers[0]);
-    if (!m || (m[2] && m[2] === m[3])) throw Error('Unrecognized AliExpress amount');
-    if (m[3] && ZERO.has(currency)) throw Error('Unrecognized AliExpress amount');
+    if (!m || (m[2] && m[2] === m[3]) || (m[3] && ZERO.has(currency))) throw Error(`Unrecognized AliExpress amount "${value}"`);
     const units = BigInt(m[1].replace(/\D/g, '')) * 100n + BigInt((m[4] ?? '').padEnd(2, '0') || '0');
     return {currency, units: negative ? -units : units};
   }
@@ -112,12 +111,21 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
   const wanted = [...orders.values()].filter(order => !(since && order.purchased < since)
     && !/awaiting payment|pending payment|payment pending|unpaid/i.test(order.status));
   progress.list({found: wanted.length, total: wanted.length});
+  // The page prints a bare "$" for several currencies, but the data behind it names the one charged.
+  let data = [];
+  page.on('response', response => {
+    if (/mtop\.aliexpress\.trade\.buyer\.order\.detail/.test(response.url())) data.push(response.text().catch(() => ''));
+  });
   for (const order of wanted) {
     if (!progress.begin(order.id, order.purchased)) continue;
     const detailsUrl = new URL(order.href || `/p/order/detail.html?orderId=${order.id}`, start).href;
-    await visit(detailsUrl);
-    try { await page.waitForSelector('.order-detail-item-content', {timeout: 30000}); }
-    catch { throw Error('Unknown AliExpress order detail layout'); }
+    // Now and then the page loads without the order; loading it again helps.
+    for (let attempt = 1; ; attempt++) {
+      data = [];
+      await visit(detailsUrl);
+      try { await page.waitForSelector('.order-detail-item-content', {timeout: 15000}); break; }
+      catch { if (attempt === 3) throw Error('AliExpress order page showed no items in 3 attempts'); }
+    }
     const detail = await page.evaluate(() => {
       const clean = s => (s || '').replace(/[\u00a0\u202f\u2009]/g, ' ').replace(/\s+/g, ' ').trim();
       // Prices are split into per-character spans; drop struck-through originals and quantities.
@@ -144,10 +152,14 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
     });
     if (!detail.body.includes(order.id) || !detail.rows.length) throw Error('Unexpected AliExpress order detail');
 
+    const codes = new Set((await Promise.all(data)).filter(text => text.includes(order.id))
+      .flatMap(text => [...text.matchAll(/"currencyCode"\s*:\s*"([A-Z]{3})"/g)].map(match => match[1])));
+    const charged = codes.size === 1 ? [...codes][0] : preferred;
     const lines = detail.rows.map(row => {
       const quantity = /^[x×]?\s*(\d+)$/i.exec(row.quantity)?.[1];
-      if (!row.title || !row.price || !quantity || +quantity < 1) throw Error('Incomplete AliExpress order line');
-      const price = money(row.price, preferred);
+      const absent = [!row.title && 'title', !row.price && 'price', !(+quantity >= 1) && 'quantity'].filter(Boolean);
+      if (absent.length) throw Error(`Incomplete AliExpress order line: no ${absent.join(' or ')}`);
+      const price = money(row.price, charged);
       return {row, quantity: +quantity, price, product: /\/item\/(\d+)\.html/.exec(row.href)?.[1]};
     });
     const currency = lines[0].price.currency;

@@ -95,6 +95,13 @@ async function run(t, {pages, details, since = null, cookie, saved}) {
     visited.push(url);
     const id = new URL(url).searchParams.get('orderId');
     assert.ok(details[id], `unexpected visit ${url}`);
+    if (details[id].blank-- > 0) return page.setContent('<body>Details</body>');
+    if (details[id].charged) {
+      const api = 'https://acs.aliexpress.com/h5/mtop.aliexpress.trade.buyer.order.detail/1.0/';
+      await page.route(api, route => route.fulfill({headers: {'access-control-allow-origin': '*'}, contentType: 'application/json',
+        body: JSON.stringify({orderId: id, baseCurrency: 'CNY', total: {currencyCode: details[id].charged}})}));
+      await page.evaluate(url => fetch(url).then(r => r.text()), api);
+    }
     await page.setContent(detail(details[id]));
   };
   const emit = async line => { lines.push(JSON.parse(JSON.stringify(line))); };
@@ -195,13 +202,23 @@ test('resolves a bare dollar sign from the account currency', async t => {
     [{currency: 'CAD', total: '30.00', shipping: '2.50', purchased: '2026-12-05'}]);
 });
 
+test('takes the currency behind a bare dollar sign from the order data, reloading a blank page', async t => {
+  const items = [{product: '1005010', title: 'Mitts', price: '$15.00', quantity: 2}];
+  const order = {id: '8190000000000010', status: 'Completed', items};
+  const pages = [[{...order, date: '5 Dec 2026', store: 'Maple'}]];
+  const {lines, visited, result} = await run(t, {pages, details: {[order.id]: {...order, charged: 'USD', blank: 1}}, cookie: 'site=glo&c_tp=CAD'});
+  await result;
+  assert.deepEqual(lines.map(({currency, total}) => [currency, total]), [['USD', '30.00']]);
+  assert.equal(visited.length, 2);
+});
+
 test('rejects a bare dollar sign when the account currency is unknown', async t => {
   const pages = [[{id: '8190000000000011', date: 'Dec 5, 2026', status: 'Completed', store: 'Maple',
     items: [{product: '1005011', title: 'Mitts', price: '$15.00', quantity: 1}]}]];
   const details = {'8190000000000011': {id: '8190000000000011', status: 'Completed',
     items: [{product: '1005011', title: 'Mitts', price: '$15.00', quantity: 1}]}};
   const {lines, result} = await run(t, {pages, details});
-  await assert.rejects(result, /Ambiguous AliExpress currency/);
+  await assert.rejects(result, /Ambiguous AliExpress currency in "\$15\.00"/);
   assert.deepEqual(lines, []);
 });
 
