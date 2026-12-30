@@ -462,7 +462,10 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
     for (mut row, name, account) in accounts {
         row.start("searching mail");
         let limit = args.mail_limit;
-        match mail::discover(db, cfg, &account, limit, args.full, |n| row.mail(n, limit)) {
+        let filters = mail::Filters::default();
+        match mail::discover(db, cfg, &account, &filters, limit, args.full, |n| {
+            row.mail(n, limit)
+        }) {
             Ok(scan) => {
                 let result = scan.summary();
                 if !display.shows_results() {

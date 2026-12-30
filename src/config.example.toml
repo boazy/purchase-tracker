@@ -17,6 +17,35 @@
 # How far back to scan Gmail: a number of days, or "all".
 #mail_history = 30
 
+# Gmail messages are read only if their subject contains one of these words or
+# phrases. Gmail matches whole words, so list "order" and "orders" separately.
+# To change the list, remove the "#" from all of its lines.
+#mail_keywords = [
+#  "order", "orders", "ordered", "preorder", "pre-order",
+#  "purchase", "purchases", "purchased", "you bought", "checkout",
+#  "receipt", "receipts", "e-receipt", "invoice", "invoices",
+#  "payment", "paid", "you paid", "billed",
+#  "subscription", "renewal", "renewed",
+#  "thank you for shopping", "thanks for shopping", "thank you for buying",
+#  "booking confirmation", "booking confirmed", "itinerary",
+#  "reservation confirmation", "reservation confirmed",
+#  "your ticket", "your tickets", "e-ticket",
+#  "注文", "ご注文", "オーダー", "受注", "購入", "ご購入", "購入明細",
+#  "お買い上げ", "お買上げ", "お買上", "お買い物", "買い物", "落札",
+#  "領収", "領収書", "領収証", "レシート", "明細", "納品書",
+#  "決済", "支払", "お支払", "支払い", "お支払い", "支払完了", "支払い完了",
+#  "請求書", "ご請求", "定期便", "定期購入", "自動更新",
+#  "予約確定", "予約完了", "申込完了", "お申し込み", "チケット",
+#  "Bestellung", "Bestellbestätigung", "Kaufbestätigung", "Rechnung", "Quittung",
+#  "commande", "achat", "facture", "reçu",
+#  "pedido", "compra", "factura", "recibo",
+#  "ordine", "acquisto", "fattura", "ricevuta",
+#]
+
+# More conditions for Gmail messages, written as in Gmail's own search box, such as
+# "from:rakuten.co.jp" or "-category:promotions -subject:shipped". "" means none.
+#mail_filter = "-category:promotions"
+
 # Personal data to remove before text is sent to the model. [] turns this off.
 #redact = ["email", "phone", "url", "address", "card"]
 

@@ -94,9 +94,20 @@ enum Command {
 
 #[derive(Subcommand)]
 enum MailAction {
+    /// List the messages a scan would read, newest first. Sends nothing to a model
+    Search {
+        account: String,
+        #[command(flatten)]
+        filters: mail::Filters,
+        /// Maximum messages to list
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
     /// Scan for purchases with gog and the configured LLM; print candidates for review
     Scan {
         account: String,
+        #[command(flatten)]
+        filters: mail::Filters,
         /// Maximum new messages to process; 0 only lists pending candidates
         #[arg(long, default_value_t = 25)]
         limit: usize,
@@ -150,7 +161,16 @@ fn main() -> Result<()> {
         } => enrich::analyze(&db, &cfg, &question, &search, limit)?,
         Command::Enrich { limit } => enrich::run(&db, &cfg, limit)?,
         Command::Mail(action) => match action {
-            MailAction::Scan { account, limit } => mail::scan(&db, &cfg, &account, limit)?,
+            MailAction::Search {
+                account,
+                filters,
+                limit,
+            } => mail::search(&db, &cfg, &account, &filters, limit)?,
+            MailAction::Scan {
+                account,
+                filters,
+                limit,
+            } => mail::scan(&db, &cfg, &account, &filters, limit)?,
             MailAction::Add { account } => sync::add_mail(&db, &dir, &account)?,
             MailAction::Remove { account } => sync::remove_mail(&db, &dir, &account)?,
             MailAction::Probe { .. } => unreachable!(),

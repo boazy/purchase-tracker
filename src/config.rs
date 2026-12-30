@@ -20,6 +20,96 @@ const APP_DIR: &str = "purchases";
 const CONFIG_FILE: &str = "config.toml";
 const DEFAULT_MAIL_HISTORY_DAYS: u32 = 30;
 const EXAMPLE: &str = include_str!("config.example.toml");
+const DEFAULT_MAIL_FILTER: &str = "-category:promotions";
+/// Subject words of purchase mail. Gmail matches Western words whole, so variants are listed.
+const DEFAULT_MAIL_KEYWORDS: &[&str] = &[
+    "order",
+    "orders",
+    "ordered",
+    "preorder",
+    "pre-order",
+    "purchase",
+    "purchases",
+    "purchased",
+    "you bought",
+    "checkout",
+    "receipt",
+    "receipts",
+    "e-receipt",
+    "invoice",
+    "invoices",
+    "payment",
+    "paid",
+    "you paid",
+    "billed",
+    "subscription",
+    "renewal",
+    "renewed",
+    "thank you for shopping",
+    "thanks for shopping",
+    "thank you for buying",
+    "booking confirmation",
+    "booking confirmed",
+    "itinerary",
+    "reservation confirmation",
+    "reservation confirmed",
+    "your ticket",
+    "your tickets",
+    "e-ticket",
+    "注文",
+    "ご注文",
+    "オーダー",
+    "受注",
+    "購入",
+    "ご購入",
+    "購入明細",
+    "お買い上げ",
+    "お買上げ",
+    "お買上",
+    "お買い物",
+    "買い物",
+    "落札",
+    "領収",
+    "領収書",
+    "領収証",
+    "レシート",
+    "明細",
+    "納品書",
+    "決済",
+    "支払",
+    "お支払",
+    "支払い",
+    "お支払い",
+    "支払完了",
+    "支払い完了",
+    "請求書",
+    "ご請求",
+    "定期便",
+    "定期購入",
+    "自動更新",
+    "予約確定",
+    "予約完了",
+    "申込完了",
+    "お申し込み",
+    "チケット",
+    "Bestellung",
+    "Bestellbestätigung",
+    "Kaufbestätigung",
+    "Rechnung",
+    "Quittung",
+    "commande",
+    "achat",
+    "facture",
+    "reçu",
+    "pedido",
+    "compra",
+    "factura",
+    "recibo",
+    "ordine",
+    "acquisto",
+    "fattura",
+    "ricevuta",
+];
 
 #[derive(clap::Subcommand)]
 pub enum ConfigAction {
@@ -216,6 +306,36 @@ impl RawLookback {
     }
 }
 
+/// A word or phrase to look for in email subjects.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Keyword(String);
+
+impl Keyword {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for Keyword {
+    type Err = eyre::Report;
+    fn from_str(text: &str) -> Result<Self> {
+        let text = text.trim();
+        // It is quoted in the Gmail query, which has no escape for quotes.
+        if text.is_empty() || text.contains(|c: char| c == '"' || c.is_control()) {
+            bail!("a mail keyword must be a word or phrase without double quotes, got {text:?}");
+        }
+        Ok(Self(text.to_owned()))
+    }
+}
+
+impl TryFrom<String> for Keyword {
+    type Error = eyre::Report;
+    fn try_from(text: String) -> Result<Self> {
+        text.parse()
+    }
+}
+
 /// Built-in redaction categories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -245,6 +365,8 @@ struct RawConfig {
     model: Option<String>,
     store_history: Option<RawLookback>,
     mail_history: Option<RawLookback>,
+    mail_keywords: Option<Vec<Keyword>>,
+    mail_filter: Option<String>,
     redact: Option<Vec<Redaction>>,
     #[serde(default)]
     redact_patterns: Vec<String>,
@@ -274,6 +396,9 @@ pub struct Config {
     pub model: Option<String>,
     pub store_history: Lookback,
     pub mail_history: Lookback,
+    pub mail_keywords: Vec<Keyword>,
+    /// Extra Gmail search conditions; may be empty.
+    pub mail_filter: String,
     rules: Vec<Rule>,
 }
 
@@ -316,6 +441,23 @@ impl Config {
             Some(raw) => raw.into_lookback("mail_history")?,
             None => Lookback::Days(DEFAULT_MAIL_HISTORY_DAYS),
         };
+        let mail_keywords = match raw.mail_keywords {
+            Some(words) => words,
+            None => DEFAULT_MAIL_KEYWORDS
+                .iter()
+                .map(|word| word.parse())
+                .collect::<Result<_>>()?,
+        };
+        if mail_keywords.is_empty() && raw.mail_filter.as_deref().unwrap_or("").trim().is_empty() {
+            bail!(
+                "mail_keywords is empty, so set mail_filter too; otherwise nearly all of your mail would be sent to the model"
+            );
+        }
+        let mail_filter = raw
+            .mail_filter
+            .unwrap_or_else(|| DEFAULT_MAIL_FILTER.to_owned())
+            .trim()
+            .to_owned();
         let categories = raw.redact.unwrap_or_else(|| Redaction::ALL.to_vec());
         let rules = build_rules(&categories, &raw.redact_patterns, &raw.redact_terms)?;
         Ok(Self {
@@ -324,6 +466,8 @@ impl Config {
             model,
             store_history,
             mail_history,
+            mail_keywords,
+            mail_filter,
             rules,
         })
     }
@@ -555,11 +699,14 @@ mod tests {
 
     #[test]
     fn example_covers_every_setting_with_its_default() {
-        // Settings are "#key", prose is "# text".
+        // Settings are "#key" and may continue on "#  value" and "#]"; prose is "# text".
         let text: String = EXAMPLE
             .lines()
             .filter_map(|line| line.strip_prefix('#'))
-            .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+            .filter(|line| {
+                line.starts_with(|c: char| c.is_ascii_lowercase() || c == ']')
+                    || line.starts_with("  ")
+            })
             .map(|line| format!("{line}\n"))
             .collect();
         // Naming every field makes a new setting fail to compile until it is added here.
@@ -569,6 +716,8 @@ mod tests {
             model: Some(_),
             store_history: Some(_),
             mail_history: Some(_),
+            mail_keywords: Some(_),
+            mail_filter: Some(_),
             redact: Some(redact),
             redact_patterns: _,
             redact_terms: _,
@@ -583,6 +732,26 @@ mod tests {
         assert_eq!(example.harness, default.harness);
         assert_eq!(example.store_history, default.store_history);
         assert_eq!(example.mail_history, default.mail_history);
+        assert_eq!(example.mail_keywords, default.mail_keywords);
+        assert_eq!(example.mail_filter, default.mail_filter);
+    }
+
+    #[test]
+    fn mail_keywords_cannot_break_the_query_or_match_everything() {
+        for bad in [
+            r#"mail_keywords = ['a" OR "b']"#,
+            r#"mail_keywords = [" "]"#,
+            "mail_keywords = []",
+            "mail_keywords = []\nmail_filter = ' '",
+        ] {
+            assert!(Config::from_toml(bad).is_err(), "{bad}");
+        }
+        let config = Config::from_toml("mail_keywords = []\nmail_filter = 'from:shop'").unwrap();
+        assert_eq!(config.mail_filter, "from:shop");
+        assert_eq!(
+            Config::from_toml("mail_filter = ''").unwrap().mail_filter,
+            ""
+        );
     }
 
     #[test]

@@ -126,7 +126,26 @@ purchases mail scan you@example.com > found.json  # find purchases
 purchases import found.json                       # add them after you review the file
 ```
 
-Scanning only suggests purchases. Nothing enters the ledger until you import it. A receipt that states no purchase date gets the date the email arrived. If a message cannot be read, the scan reports why, continues with the rest and tries that message again next time. `purchases mail add you@example.com` includes the account in `sync --all`.
+A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
+
+```bash
+purchases mail search you@example.com --since 2020-01-01
+purchases mail search you@example.com --since all --keyword 注文 --keyword "your order"
+purchases mail search you@example.com --since 2019-01-01 --until 2019-12-31 --filter "from:rakuten.co.jp"
+```
+
+Then run `mail scan` with the same options. It reads 25 new messages at a time unless you set `--limit`. Messages already scanned are skipped, so repeat the command to continue.
+
+| Option | Meaning |
+|---|---|
+| `--since`, `--until` | First and last date. `--since all` covers all mail |
+| `--keyword` | Word or phrase in the subject, instead of the configured list. Repeat it to match any of several |
+| `--filter` | Conditions as in Gmail's search box, instead of the configured filter |
+| `--any-subject` | Ignore subjects. Needs `--filter` |
+
+To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords` and `mail_filter` in the [configuration](#configuration).
+
+Scanning only suggests purchases. Nothing enters the ledger until you import it. A receipt that states no purchase date gets the date the email arrived. If a message cannot be read, the scan reports why, continues with the rest and tries that message again in a later scan, after any new messages. `purchases mail add you@example.com` includes the account in `sync --all`.
 
 ## Names and categories
 
@@ -163,12 +182,14 @@ reporting_currency = "JPY"
 harness = "omp"          # or "pi", "opencode"
 store_history = "all"    # or a number of days
 mail_history = 30        # days, or "all"
+mail_filter = "-category:promotions"  # as in Gmail's search box
 redact = ["email", "phone", "url", "address", "card"]
 redact_patterns = []     # extra regular expressions to remove
 redact_terms = []        # exact text to remove, such as your name
 ```
 
 Add `model = "provider/name"` to override the harness's default model.
+`mail_keywords` replaces the list of subject words that a Gmail scan looks for. The generated file contains the default list.
 
 Data is kept in `~/.local/share/purchases`, on macOS too. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
 
