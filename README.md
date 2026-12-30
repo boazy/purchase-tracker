@@ -1,0 +1,199 @@
+# purchases
+
+`purchases` is a command-line tool that collects your online orders into a local SQLite database, so you can search them, categorize them and add up what you spent.
+
+- Reads order history from Amazon, Rakuten Ichiba, Yahoo! Shopping Japan, Mercari Japan, AliExpress and Shopify shops.
+- Finds purchases in Gmail receipts and matches them to store orders, so each purchase counts once.
+- Searches Japanese and English text, including model numbers written with or without hyphens.
+- Keeps original currencies and converts reports with exchange rates from the purchase date.
+- Optionally uses a language model to add English names, makers, models and categories.
+
+## Status
+
+This is an early version. Store pages change without notice, and `purchases` stops with an error when it does not recognize a page.
+
+| Store | Tested with |
+|---|---|
+| Amazon.co.jp | A real account and sample pages |
+| Amazon.com, Amazon.de, Amazon.co.za | Sample pages |
+| Other Amazon sites | Not tested individually |
+| Rakuten, Yahoo! Shopping, Mercari, AliExpress, Shopify | Sample pages |
+
+Development and testing happen on macOS. The code also supports Linux, but that is untested.
+
+## Install
+
+You need:
+
+- Rust 1.89 or later
+- Node.js 20 or later, with npm
+- Google Chrome
+
+Some features need more:
+
+- Gmail scanning uses the `gog` command, signed in to your Google account.
+- Model features use [OMP](https://github.com/can1357/oh-my-pi) by default, or Pi or OpenCode.
+
+```bash
+cargo install --locked --git https://github.com/boazy/purchase-tracker
+```
+
+The first sign-in or sync downloads Playwright, the library that controls Chrome. It uses your installed Chrome and does not download another browser.
+
+## Get started
+
+Register a store. A Chrome window opens. Sign in, and the window closes once your order history appears.
+
+```bash
+purchases account login amazon.co.jp
+```
+
+Then read your orders and search them:
+
+```bash
+purchases sync amazon.co.jp
+purchases search 電池
+```
+
+The first sync reads your full order history and can take a long time. Later syncs start 30 days before the previous one, to pick up delivery changes.
+
+### Store names
+
+| Store | Name |
+|---|---|
+| Amazon | The site's domain, such as `amazon.co.jp` or `amazon.com` |
+| Rakuten Ichiba | `rakuten` |
+| Yahoo! Shopping Japan | `yahoo` |
+| Mercari Japan | `mercari` |
+| AliExpress | `aliexpress` |
+| Shopify shop | Its account page, such as `https://shop.example/account` |
+
+To use several accounts with one store, give each a label with `--account`, such as `--account work`.
+
+### Reuse an existing browser login
+
+You can copy one store's cookies from Chrome, Brave, Vivaldi, Edge, Firefox or Safari instead of signing in again:
+
+```bash
+purchases account login rakuten --from firefox
+purchases account login amazon.co.jp --from firefox --container Shopping
+purchases account login yahoo --from chrome --profile "Profile 1"
+```
+
+On macOS, Chrome, Brave, Vivaldi and Edge ask for Keychain access. Safari requires Full Disk Access for your terminal. If the store does not accept the copied login, open your order history in that browser and try again, or sign in without `--from`.
+
+## Search
+
+```bash
+purchases search WH-1000XM5
+purchases search                  # everything
+purchases search | jq -r '[.purchased, .total, .currency, .title] | @tsv'
+```
+
+Results are JSON, one purchased line per row, newest first. They include links to the order page and the Gmail receipt when available. The term must appear as one contiguous piece of text, so search `sony` and `headphones` separately. Case and hyphens are ignored.
+
+## Reports
+
+```bash
+purchases report                  # merchandise total in your reporting currency
+purchases report --paid           # recorded payments instead
+purchases report --rate USD=150   # use your own rate for a currency
+purchases report --offline        # use only rates already downloaded
+```
+
+Reports cover the whole ledger and leave out cancelled, refunded, returned and unpaid purchases. `--paid` fails if any purchase has no recorded payment.
+
+## Gmail receipts
+
+```bash
+purchases mail probe you@example.com              # check access
+purchases mail scan you@example.com > found.json  # find purchases
+purchases import found.json                       # add them after you review the file
+```
+
+Scanning only suggests purchases. Nothing enters the ledger until you import it. `purchases mail add you@example.com` includes the account in `sync --all`.
+
+## Names and categories
+
+```bash
+purchases enrich --limit 25
+purchases ask --search 電池 'Which batteries do I buy most often?'
+```
+
+`enrich` adds an English name, maker, model and category to items that lack an English name. `ask` answers a question about up to 20 matching purchases.
+
+The default hierarchy has 755 specific categories, grouped under broader ones. `purchases categories` prints it. `purchases reclassify` changes it and moves existing items by rules, showing a preview unless you add `--apply`.
+
+## Daily sync
+
+```bash
+purchases schedule install --at 07:30
+purchases schedule status
+purchases schedule remove
+```
+
+This runs `purchases sync --all` with launchd on macOS or a systemd user timer on Linux.
+
+## Configuration
+
+Settings are read from `~/.config/purchases/config.toml`. All of them are optional. These are the defaults:
+
+```toml
+reporting_currency = "JPY"
+harness = "omp"          # or "pi", "opencode"
+store_history = "all"    # or a number of days
+mail_history = 30        # days, or "all"
+redact = ["email", "phone", "url", "address", "card"]
+redact_patterns = []     # extra regular expressions to remove
+redact_terms = []        # exact text to remove, such as your name
+```
+
+Add `model = "provider/name"` to override the harness's default model.
+
+Data is kept in `~/.local/share/purchases`, on macOS too. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
+
+## Privacy
+
+The ledger and store sessions stay on your computer. **Anyone who can read the data directory can use your saved store sessions**, so do not sync or share it. `purchases account logout STORE` deletes a store's session and keeps its purchases.
+
+Some commands send data elsewhere:
+
+| Command | What is sent |
+|---|---|
+| `enrich` | Product titles and category names, to your model provider |
+| `ask` | Your question and matching purchases, without seller, order number or links, to your model provider |
+| `mail scan`, and `sync --all` after `mail add` | Subjects and the start of matching emails, to your model provider |
+| `report` | Currency codes and date ranges, to [Frankfurter](https://frankfurter.dev) |
+
+Text sent to a model is redacted first, using the settings above. Redaction matches patterns, so it can miss personal details.
+
+## Use with an agent
+
+The repository includes skills for coding agents in `.agents/skills`:
+
+| Skill | Purpose |
+|---|---|
+| `purchases-search` | Answer questions about what you bought, when, where and for how much |
+| `review-purchases` | Check Gmail receipts against the ledger before importing them |
+| `reclassify` | Change the category hierarchy and move existing items |
+
+Agents that read `.agents/skills` find them inside this checkout. To search your purchases from any directory, link the skill into your agent's own skills directory:
+
+```bash
+mkdir -p ~/.agents/skills
+ln -s "$PWD/.agents/skills/purchases-search" ~/.agents/skills/
+```
+
+The search skill uses `jq`. Search results the agent reads go to the agent's own model provider, and the redaction settings above do not apply to them.
+
+## Development
+
+```bash
+git config core.hooksPath .githooks   # scan for secrets with gitleaks
+npm ci
+cargo test
+cargo clippy --all-targets -- -D warnings
+npm test                              # store pages, in headless Chrome
+```
+
+Each store is read by one file, such as `src/rakuten.js`. The tests use sample pages and never contact a store.
