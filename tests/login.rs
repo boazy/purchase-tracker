@@ -65,6 +65,11 @@ fn copied_cookies_reach_the_browser_bridge_only_through_stdin() {
             .unwrap()
             .contains("store-secret")
     );
+    assert!(
+        fs::read_to_string(root.join("args"))
+            .unwrap()
+            .contains("purchases/sign-in-browser")
+    );
     assert!(!stderr.contains("secret"));
     assert_eq!(fs::read_to_string(root.join("npm-runs")).unwrap(), "x\n");
 

@@ -213,7 +213,7 @@ pub fn run(
         Access::Cookies(text) => (None, true, Some(text)),
     };
     // `cookies` only announces that they follow on stdin; arguments are visible to other processes.
-    let options = json!({"login":login,"cookies":cookies.is_some(),"profile":profile,"start":store.start.as_str(),"hosts":store.hosts,"since":since});
+    let options = json!({"login":login,"cookies":cookies.is_some(),"profile":profile,"browser":dir.join("sign-in-browser"),"start":store.start.as_str(),"hosts":store.hosts,"since":since});
     // Only trusted bundled code is evaluated. Never interpolate URLs or account input.
     let code = format!(
         "{}\n{}\n{}\nconst options=JSON.parse(process.argv[1]);\nif(options.cookies) options.cookies=fs.readFileSync(0,'utf8');\nsession(options,{},orderLink).catch(failSession);",

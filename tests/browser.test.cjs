@@ -18,6 +18,67 @@ test('order links retain identifiers, not bearer or tracking parameters', () => 
   assert.throws(()=>orderLink('https://unrelated.example/orders/1',[host]));
 });
 
+test('sign-in extensions reach desktop helpers and stay out of store sessions, which do not mix', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'purchases-signin-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  // A fixed key gives the extension the stable ID the helper must allow.
+  const {publicKey} = require('node:crypto').generateKeyPairSync('rsa',{modulusLength:2048});
+  const der = publicKey.export({type:'spki',format:'der'});
+  const id = [...require('node:crypto').createHash('sha256').update(der).digest('hex').slice(0,32)].map(c=>String.fromCharCode(97+parseInt(c,16))).join('');
+  const extension = path.join(root,'extension');
+  fs.mkdirSync(extension);
+  fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({manifest_version:3,name:'Vault',version:'1',key:der.toString('base64'),permissions:['nativeMessaging']}));
+  fs.writeFileSync(path.join(extension,'welcome.html'),'<title>Welcome</title><script src="welcome.js"></script>');
+  fs.writeFileSync(path.join(extension,'welcome.js'),'localStorage.vault="vault-secret";');
+  const home = path.join(root,'home');
+  const helpers = path.join(home,process.platform==='darwin'?'Library/Application Support/Google/Chrome':'.config/google-chrome','NativeMessagingHosts');
+  fs.mkdirSync(helpers,{recursive:true});
+  const helper = path.join(root,'helper.cjs');
+  fs.writeFileSync(helper,`#!${process.execPath}\nconst b=Buffer.from('{"ok":true}');const n=Buffer.alloc(4);n.writeUInt32LE(b.length);process.stdout.write(Buffer.concat([n,b]));process.stdin.resume();`,{mode:0o700});
+  fs.writeFileSync(path.join(helpers,'com.example.vault.json'),JSON.stringify({name:'com.example.vault',description:'test',path:helper,type:'stdio',allowed_origins:[`chrome-extension://${id}/`]}));
+  t.mock.method(os,'homedir',()=>home);
+
+  const launch = chromium.launchPersistentContext.bind(chromium);
+  let context;
+  t.mock.method(chromium,'launchPersistentContext',async (dir,options)=>{
+    assert.equal(options.headless,false);
+    assert.deepEqual(options.ignoreDefaultArgs,['--disable-extensions','--disable-background-networking']);
+    assert.equal(options.chromiumSandbox,true);
+    context = await launch(dir,{...options,headless:true,args:['--enable-unsafe-extension-debugging']});
+    await context.route('https://**/*',route=>route.fulfill({contentType:'text/html',body:'<main>Orders</main>'}));
+    return context;
+  });
+  let user;
+  t.mock.method(require('node:readline/promises'),'createInterface',()=>({question:()=>user(),close(){}}));
+  const signIn = (name,action) => { user=action; return session({login:true,profile:path.join(root,name),browser:path.join(root,'browser'),start,hosts:[host],since:null}); };
+  const read = name => fs.readFileSync(path.join(root,name,'session.json'),'utf8');
+  const visible = async () => context.pages().find(p=>p.url()===start).evaluate(()=>[document.cookie,localStorage.user]);
+
+  await signIn('first',async ()=>{
+    const cdp = await context.browser().newBrowserCDPSession();
+    assert.equal((await cdp.send('Extensions.loadUnpacked',{path:extension})).id,id);
+    // Password managers open a welcome tab after installation.
+    const welcome = await context.newPage();
+    await welcome.goto(`chrome-extension://${id}/welcome.html`);
+    const reply = await welcome.evaluate(()=>new Promise(done=>chrome.runtime.sendNativeMessage('com.example.vault',{},r=>done(r ?? chrome.runtime.lastError.message))));
+    assert.deepEqual(reply,{ok:true});
+    await context.pages().find(p=>p.url()===start).evaluate(()=>{ document.cookie='user=first; path=/; max-age=9999; secure'; localStorage.user='first'; });
+  });
+  assert.match(read('first'),/"first"/);
+  assert.doesNotMatch(read('first'),/vault-secret|chrome-extension/);
+
+  await signIn('second',async ()=>{
+    assert.deepEqual(await visible(),['',undefined]);
+    await context.pages().find(p=>p.url()===start).evaluate(()=>{ document.cookie='user=second; path=/; max-age=9999; secure'; });
+  });
+  assert.doesNotMatch(read('second'),/first/);
+
+  // Signing in again starts from that account's own saved session.
+  await signIn('first',async ()=>assert.deepEqual(await visible(),['user=first','first']));
+  await assert.rejects(signIn('second',async ()=>{ throw Error('cancelled'); }),/cancelled/);
+  assert.match(read('second'),/"second"/);
+});
+
 test('only the selected store receives exported cookies', () => {
   const exported = [
     {domain:'.amazon.co.jp',name:'lang',value:'ja'},
