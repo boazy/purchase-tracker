@@ -247,12 +247,16 @@ pub fn run(
     if !output.status.success() {
         let reason = match output.status.code() {
             Some(10) if cookies.is_some() => {
-                "the store did not accept the copied cookies; check that you are signed in to the store in that browser, profile and container, or sign in with `purchases account login` without --from or --cookies"
+                "the store asked to sign in, so it did not accept the copied cookies; open your order history in that browser, profile and container to refresh the session, then retry, or sign in with `purchases account login` without --from or --cookies"
             }
             Some(10) => "session expired or login required; run account login again",
             Some(11) => "cannot import cookies for this store",
             Some(12) => "order page could not be parsed; check store layout and login",
             Some(13) => "order page redirected outside the permitted store domains",
+            Some(14) => {
+                "the store asked for human verification; sign in with `purchases account login` without --from or --cookies"
+            }
+            Some(15) => "the store returned an error page; try again later",
             _ => "browser failed; check Chrome and the saved profile",
         };
         eyre::bail!(

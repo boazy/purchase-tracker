@@ -46,6 +46,7 @@ test('a headless sync restores local session state, blocks login redirects and l
   const copied=JSON.stringify([{domain:host,name:'__Host-lang',value:'ja'},{domain:'.amazon.co.jp',name:'shared',value:'1'}]);
   const launch=chromium.launch.bind(chromium);
   let signedIn=true;
+  let reply;
   // Intercept HTTPS in the real browser, without contacting an account.
   t.mock.method(chromium,'launch', async options=>{
     assert.equal(options.headless,true);
@@ -53,7 +54,7 @@ test('a headless sync restores local session state, blocks login redirects and l
     const create=browser.newContext.bind(browser);
     browser.newContext=async options=>{
       const context=await create(options);
-      await context.route('**/*',route=>route.fulfill({contentType:'text/html',body:signedIn?'<main>Orders</main>':'<input type="password">'}));
+      await context.route('**/*',route=>route.fulfill(reply ?? {contentType:'text/html',body:signedIn?'<main>Orders</main>':'<input type="password">'}));
       return context;
     };
     return browser;
@@ -71,5 +72,16 @@ test('a headless sync restores local session state, blocks login redirects and l
   signedIn=false;
   await assert.rejects(session(options,adapter),/authentication required/);
   await assert.rejects(session({...options,login:true,cookies:copied},adapter),/authentication required/);
+  for (const [response,reason] of [
+    [{status:503,contentType:'text/html',body:'<main>Sorry</main>'},/error page/],
+    [{contentType:'text/html',body:'<input id="captchacharacters">'},/human verification/],
+  ]) {
+    reply=response;
+    await assert.rejects(session({...options,login:true,cookies:copied},adapter),reason);
+    // The reason must survive when a page fails midway through reading orders.
+    reply=undefined;
+    signedIn=true;
+    await assert.rejects(session(options,async ({visit})=>{ reply=response; await visit(start); }),reason);
+  }
   assert.deepEqual(fs.readFileSync(state),saved);
 });

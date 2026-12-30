@@ -36,6 +36,16 @@ function allowed(url, hosts) {
   return u.protocol === 'https:' && !u.username && !u.password && !u.port && hosts.includes(u.hostname);
 }
 
+// Messages that carry no page content, mapped to the exit codes src/browser.rs explains.
+const FAILURES = {
+  'Store authentication required':10,
+  'Cannot import cookies for this store':11,
+  'Order parsing failed':12,
+  'Unexpected order page domain':13,
+  'Store asked for human verification':14,
+  'Store returned an error page':15,
+};
+
 async function session(options, adapter, orderLink) {
   const {login, profile, start, hosts, since, cookies: copied} = options;
   const state = path.join(profile, 'session.json');
@@ -60,7 +70,9 @@ async function session(options, adapter, orderLink) {
       const next = new URL(url, start).href;
       if (!allowed(next,hosts)) throw Error('Unexpected order page domain');
       const response = await page.goto(next, {waitUntil:'domcontentloaded',timeout:45000});
-      if (!response?.ok() || !allowed(page.url(), hosts) || /\/(?:ap\/signin|login|signin|captcha|challenge)(?:[/?#]|$)/i.test(page.url()) || await page.locator('input[type=password]:visible, #captchacharacters:visible').count()) throw Error('Store authentication required');
+      if (/\/(?:captcha|challenge)(?:[/?#]|$)/i.test(page.url()) || await page.locator('#captchacharacters:visible').count()) throw Error('Store asked for human verification');
+      if (!allowed(page.url(), hosts) || /\/(?:ap\/signin|login|signin)(?:[/?#]|$)/i.test(page.url()) || await page.locator('input[type=password]:visible').count()) throw Error('Store authentication required');
+      if (!response?.ok()) throw Error('Store returned an error page');
     };
     await visit(start);
     const seen = new Set();
@@ -73,7 +85,7 @@ async function session(options, adapter, orderLink) {
     if (!login) {
       try { await adapter({page,start,visit,emit,since}); }
       catch (error) {
-        if (['Unexpected order page domain','Store authentication required'].includes(error.message)) throw error;
+        if (Object.hasOwn(FAILURES, error.message)) throw error;
         throw Error('Order parsing failed');
       }
     }
@@ -86,12 +98,7 @@ async function session(options, adapter, orderLink) {
 
 // Errors from Chromium or adapters may contain receipts, URLs or credentials.
 function failSession(error) {
-  process.exitCode = ({
-    'Store authentication required':10,
-    'Cannot import cookies for this store':11,
-    'Order parsing failed':12,
-    'Unexpected order page domain':13,
-  })[error.message] || 1;
+  process.exitCode = Object.hasOwn(FAILURES, error.message) ? FAILURES[error.message] : 1;
 }
 
 module.exports = { cookies, allowed, session };
