@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { recorder } = require('./progress.cjs');
 
 const mercari = new Function(readFileSync(path.join(__dirname, '..', 'src', 'mercari.js'), 'utf8') + ';return mercari')();
 
@@ -140,7 +141,8 @@ function site() {
   };
 }
 
-async function harvest(pages, { since = null, start = START } = {}) {
+async function harvest(pages, { since = null, start = START, saved } = {}) {
+  const record = recorder(saved);
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   try {
     const tab = await context.newPage();
@@ -160,14 +162,15 @@ async function harvest(pages, { since = null, start = START } = {}) {
     };
     await tab.goto(start, { waitUntil: 'domcontentloaded' });
     const lines = [];
-    const seen = new Set();
+    const seen = new Set(record.progress.references);
     const emit = async line => {
       if (!line.reference || seen.has(line.reference)) throw Error('Missing or repeated order line');
       seen.add(line.reference);
+      record.progress.add(line);
       if (!since || line.purchased >= since) lines.push(line);
     };
-    await mercari({ page: tab, start, visit, emit, since });
-    return { lines: lines.map(l => JSON.parse(JSON.stringify(l))).sort((a, b) => a.reference.localeCompare(b.reference)), visited };
+    await mercari({ page: tab, start, visit, emit, since, progress: record.progress });
+    return { lines: lines.map(l => JSON.parse(JSON.stringify(l))).sort((a, b) => a.reference.localeCompare(b.reference)), visited, orders: record.orders(), status: record.finished() };
   } finally {
     await context.close();
   }
@@ -201,6 +204,18 @@ test('stops loading and skips transactions listed before the cutoff', async () =
   assert.deepEqual(lines.map(l => l.reference), ['m10000000001', 'm10000000002', 'm20000000001', 'm20000000003']);
   assert.ok(!visited.includes('/transaction/m20000000004'));
   assert.ok(!visited.some(p => p.startsWith('/transaction/2')), 'entries behind the load-more button are never loaded');
+});
+
+test('continues after any interruption without reading or repeating saved orders', async () => {
+  const all = await harvest(site());
+  for (let count = 1; count <= all.orders.length; count++) {
+    const saved = all.orders.slice(0, count).map(o => [o.key, o.lines.map(l => l.reference)]);
+    const rest = await harvest(site(), { saved });
+    assert.equal(rest.visited.length, all.visited.length - count);
+    assert.equal(rest.status.done, all.status.done);
+    // A multi-product order can be reached from several entries, on either side of the interruption.
+    assert.equal(rest.lines.length + saved.flatMap(([, refs]) => refs).length, all.lines.length);
+  }
 });
 
 test('rejects a start page other than the purchase history', async () => {

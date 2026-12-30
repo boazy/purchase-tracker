@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { recorder } = require('./progress.cjs');
 
 const yahoo = new Function(readFileSync(path.join(__dirname, '..', 'src', 'yahoo.js'), 'utf8') + ';return yahoo')();
 
@@ -138,7 +139,8 @@ after(async () => {
   await browser?.close();
 });
 
-async function run({ since = null, listPages = lists, detailPages = detailFixtures } = {}) {
+async function run({ since = null, listPages = lists, detailPages = detailFixtures, saved } = {}) {
+  const record = recorder(saved);
   const context = await browser.newContext();
   const tab = await context.newPage();
   const visited = [];
@@ -174,8 +176,8 @@ async function run({ since = null, listPages = lists, detailPages = detailFixtur
   };
   try {
     await visit(START);
-    await yahoo({ page: tab, start: START, visit, emit, since });
-    return { lines, visited, fetched };
+    await yahoo({ page: tab, start: START, visit, emit, since, progress: record.progress });
+    return { lines, visited, fetched, orders: record.orders(), status: record.finished() };
   } finally {
     await context.close();
   }
@@ -199,6 +201,15 @@ test('reads full history across pages and year filters, one record per line', as
   ]);
   // Orders repeated in a year view are not fetched twice; the unaccepted order has no details yet.
   assert.deepEqual(fetched, ['teststore-10000101', 'shopb-20000202', 'teststore-10000088', 'shopc-30000003']);
+});
+
+test('continues an interrupted sync without reading saved orders again', async () => {
+  const all = await run();
+  assert.equal(all.status.oldest, '2024-01-01');
+  assert.equal(all.orders.length, all.fetched.length);
+  const resumed = await run({ saved: all.orders.slice(1).map((o) => [o.key, []]) });
+  assert.deepEqual(resumed.fetched, [all.orders[0].key]);
+  assert.equal(resumed.status.done, all.status.done);
 });
 
 test('stops at the since date without fetching older order details', async () => {

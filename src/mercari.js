@@ -1,4 +1,4 @@
-async function mercari({page, start, visit, emit, since}) {
+async function mercari({page, start, visit, emit, since, progress}) {
   // Everything inside `dom` runs in the page; it must not use closure variables.
   // Mercari renders with web components, so every query and text walk crosses open shadow roots.
   function dom(task, arg) {
@@ -141,10 +141,12 @@ async function mercari({page, start, visit, emit, since}) {
     }
   };
 
+  const entries = new Map();
   // Loads the whole visible list: Mercari appends entries on scroll, and some views use a "もっと見る" button.
   const loadAll = async () => {
     for (let rounds = 0; rounds < 5000; rounds++) {
       const before = await run('links', LINK);
+      progress.list({found: Math.max(entries.size, before.length)});
       const more = page.locator('button, [role=button]').filter({hasText: /もっと見る|さらに表示|もっと読み込む|さらに読み込む/}).filter({visible: true});
       if (await more.count()) await more.first().click();
       else await run('scroll');
@@ -160,7 +162,6 @@ async function mercari({page, start, visit, emit, since}) {
     fail('purchase list never stopped growing');
   };
 
-  const entries = new Map();
   const gather = async () => {
     await loadAll();
     const found = await run('links', LINK);
@@ -182,17 +183,18 @@ async function mercari({page, start, visit, emit, since}) {
     await gather();
   }
 
-  const done = new Set();
+  const done = new Set(progress.references);
   const send = async line => {
     if (done.has(line.reference)) return; // A multi-product Shops order is reachable from each product's entry.
     done.add(line.reference);
     await emit(line, page.url());
   };
-  for (const entry of entries.values()) {
-    const listDate = isoDate(entry.lines.find(l => DATE.test(l)));
-    if (since && listDate && listDate < since) continue;
-    const listStatus = statusOf(entry.lines);
-    if (listStatus === 'cancelled') continue;
+  const wanted = [...entries.values()]
+    .map(entry => ({...entry, listDate: isoDate(entry.lines.find(l => DATE.test(l))), listStatus: statusOf(entry.lines)}))
+    .filter(({listDate, listStatus}) => !(since && listDate && listDate < since) && listStatus !== 'cancelled');
+  progress.list({found: wanted.length, total: wanted.length});
+  for (const {listDate, listStatus, ...entry} of wanted) {
+    if (!progress.begin(entry.url, listDate)) continue;
     await visit(entry.url);
     const path = new URL(page.url()).pathname;
     const id = new RegExp(LINK).test(path) && path.split('/').filter(Boolean).at(-1);
@@ -200,7 +202,7 @@ async function mercari({page, start, visit, emit, since}) {
     const where = `transaction ${id}`;
     const {lines, items, products} = await run('detail');
     const status = listStatus ?? statusOf(lines.filter(l => /ました|ください|お待ち/.test(l)));
-    if (status === 'cancelled') continue;
+    if (status === 'cancelled') { progress.end(); continue; }
     const purchased = isoDate(field(lines, '購入日時|購入日|注文日時|注文日'));
     if (!purchased) fail(`${where} has no purchase date`);
     const order = /^[A-Za-z0-9_-]+$/.exec(field(lines, '注文番号|注文ID|取引ID') || '')?.[0] ?? id;
@@ -222,6 +224,7 @@ async function mercari({page, start, visit, emit, since}) {
         if (!title || price === undefined || !(quantity > 0)) fail(`${where} product ${product} is missing a title, price or quantity`);
         await send({...common, reference: `${order}:${product}`, title, quantity, total: String(subtotal ?? price * quantity)});
       }
+      progress.end();
       continue;
     }
 
@@ -243,6 +246,7 @@ async function mercari({page, start, visit, emit, since}) {
       shipping: shipping === undefined ? undefined : String(shipping),
       discount: discount === undefined ? undefined : String(discount),
       tax: tax === undefined ? undefined : String(tax)});
+    progress.end();
   }
 }
 

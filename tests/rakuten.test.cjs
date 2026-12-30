@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { recorder } = require('./progress.cjs');
 
 const rakuten = new Function(
   readFileSync(path.join(__dirname, '..', 'src', 'rakuten.js'), 'utf8') + ';return rakuten',
@@ -85,13 +86,15 @@ function booksDetailHtml(items, accounting) {
       .join('')}</div></body></html>`;
 }
 
-async function run(routes, since = null) {
+async function run(routes, since = null, saved) {
+  const record = recorder(saved);
   const context = await browser.newContext();
   const page = await context.newPage();
   const visited = [];
   const emitted = [];
   try {
     await rakuten({
+      progress: record.progress,
       page,
       start: START,
       since,
@@ -107,7 +110,7 @@ async function run(routes, since = null) {
         emitted.push(record);
       },
     });
-    return { visited, emitted };
+    return { visited, emitted, orders: record.orders(), status: record.finished() };
   } finally {
     await context.close();
   }
@@ -227,6 +230,17 @@ test('since is inclusive and stops paging once older orders appear', async () =>
     emitted.map((r) => r.reference),
     ['123456-20241231-0000001#1', '234567-20241215-0000002#1', '234567-20241215-0000002#2'],
   );
+});
+
+test('continues an interrupted sync without reading saved orders again', async () => {
+  const all = await run(historyRoutes());
+  assert.ok(all.orders.length > 2);
+  const [first, ...rest] = all.orders;
+  const resumed = await run(historyRoutes(), null, [[first.key, []]]);
+  assert.deepEqual(resumed.orders.map((o) => o.key), rest.map((o) => o.key));
+  assert.equal(resumed.visited.length, all.visited.length - 1);
+  assert.equal(resumed.status.done, all.status.done);
+  assert.equal(resumed.status.resumed, 1);
 });
 
 test('since older than every order still reads the whole history', async () => {

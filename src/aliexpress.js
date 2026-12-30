@@ -1,4 +1,4 @@
-async function aliexpress({page, start, visit, emit, since}) {
+async function aliexpress({page, start, visit, emit, since, progress}) {
   // Currencies AliExpress prints without minor units.
   const ZERO = new Set(['JPY', 'KRW', 'CLP', 'VND', 'ISK', 'PYG', 'UGX', 'XOF', 'XAF']);
   // Keys are symbols with spaces removed and upper-cased; null marks a symbol shared by several currencies.
@@ -95,6 +95,7 @@ async function aliexpress({page, start, visit, emit, since}) {
       oldest = purchased;
       if (!orders.has(id)) orders.set(id, {...card, id, purchased});
     }
+    progress.list({found: orders.size});
     if (!cards.length || (since && oldest < since)) break;
     const more = page.locator('.order-more button:visible');
     if (!await more.count() || !await more.first().isEnabled()) break;
@@ -107,10 +108,12 @@ async function aliexpress({page, start, visit, emit, since}) {
     }
   }
 
-  for (const order of orders.values()) {
-    if (since && order.purchased < since) continue;
-    // Unpaid orders are not purchases yet.
-    if (/awaiting payment|pending payment|payment pending|unpaid/i.test(order.status)) continue;
+  // Unpaid orders are not purchases yet.
+  const wanted = [...orders.values()].filter(order => !(since && order.purchased < since)
+    && !/awaiting payment|pending payment|payment pending|unpaid/i.test(order.status));
+  progress.list({found: wanted.length, total: wanted.length});
+  for (const order of wanted) {
+    if (!progress.begin(order.id, order.purchased)) continue;
     const detailsUrl = new URL(order.href || `/p/order/detail.html?orderId=${order.id}`, start).href;
     await visit(detailsUrl);
     try { await page.waitForSelector('.order-detail-item-content', {timeout: 30000}); }
@@ -192,6 +195,7 @@ async function aliexpress({page, start, visit, emit, since}) {
         order_id: order.id,
       }, detailsUrl);
     }
+    progress.end();
   }
 }
 

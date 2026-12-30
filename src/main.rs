@@ -4,6 +4,7 @@ mod cookies;
 mod enrich;
 mod ledger;
 mod mail;
+mod progress;
 mod rates;
 mod rpc;
 mod schedule;

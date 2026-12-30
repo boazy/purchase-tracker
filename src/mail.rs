@@ -1,5 +1,6 @@
 use crate::{
     config::{Config, Currency},
+    progress::{Display, plural},
     rpc::Worker,
 };
 use eyre::{Result, ensure};
@@ -157,6 +158,7 @@ pub fn discover(
     account: &str,
     limit: usize,
     full: bool,
+    mut on_read: impl FnMut(usize),
 ) -> Result<usize> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS mail_cursor(account TEXT PRIMARY KEY,history TEXT NOT NULL,day TEXT NOT NULL);")?;
     if limit == 0 {
@@ -240,6 +242,7 @@ pub fn discover(
                 params![account, message.id.0, serde_json::to_string(&lines)?,thread],
             )?;
             processed += 1;
+            on_read(processed);
         }
         page = batch.next_page_token.filter(|s| !s.is_empty());
         if page.is_none() {
@@ -254,7 +257,18 @@ pub fn discover(
 }
 
 pub fn scan(db: &Connection, cfg: &Config, account: &str, limit: usize) -> Result<()> {
-    discover(db, cfg, account, limit, false)?;
+    if limit > 0 {
+        let source = format!("gmail:{account}");
+        let mut row = Display::new([source.as_str()].into_iter()).add(&source);
+        row.start("searching mail");
+        match discover(db, cfg, account, limit, false, |n| row.mail(n, limit)) {
+            Ok(n) => row.succeed(format!("{} read", plural(n, "new message"))),
+            Err(error) => {
+                row.fail("scan failed".into());
+                return Err(error);
+            }
+        }
+    }
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut stmt = db.prepare(crate::ledger::PENDING_SQL)?;
     let mut rows = stmt.query([account])?;

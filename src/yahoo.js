@@ -1,4 +1,4 @@
-async function yahoo({ page, start, visit, emit, since }) {
+async function yahoo({ page, start, visit, emit, since, progress }) {
   const HOST = 'odhistory.shopping.yahoo.co.jp';
   const LIST_URL = `https://${HOST}/order-history/list`;
   const DETAILS_PATH = '/order-history/details';
@@ -184,6 +184,7 @@ async function yahoo({ page, start, visit, emit, since }) {
     if (!oid) fail(`order ${nfkc(order.number) || '(unnumbered)'} has no order id in its details form`);
     if (seen.has(oid)) return true;
     seen.add(oid);
+    if (!progress.begin(oid, listDate)) return true;
 
     await page.waitForTimeout(150);
     const details = await readDetails(order.form);
@@ -247,6 +248,7 @@ async function yahoo({ page, start, visit, emit, since }) {
       if (order.form.method !== 'post') link.search = new URLSearchParams(order.form.fields).toString();
       await emit(out, link.href);
     }
+    progress.end();
     return true;
   };
 
@@ -289,6 +291,8 @@ async function yahoo({ page, start, visit, emit, since }) {
   }
   const first = await readList();
   const years = first.years;
+  // Yahoo shows no order count, so the oldest year offered bounds how far back there is to go.
+  if (years.length) progress.list({ oldest: `${Math.min(...years.map(({ year }) => year))}-01-01` });
   await scan(first);
 
   const jstToday = new Date(Date.now() + 9 * 3600 * 1000);

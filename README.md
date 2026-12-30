@@ -58,6 +58,18 @@ purchases search 電池
 
 The first sync reads your full order history and can take a long time. Later syncs start 30 days before the previous one, to pick up delivery changes.
 
+`purchases sync --all` refreshes everything you registered. Each source has its own line, showing how far it is and roughly how long is left:
+
+```text
+✓ amazon.co.jp  212 orders read · 9 items new or changed · 6m 40s
+⠹ rakuten       ━━━━━━━╸────────────────  33% 41 of 124 orders · 2m 05s left · back to Mar 2025
+  yahoo         waiting
+```
+
+A `~` before the percentage means the store does not say how many orders there are, so it is estimated from order dates.
+
+You can stop a sync at any time with Ctrl-C. Orders already read are saved, and the next sync continues from there. They appear in searches once the sync of that store completes. If the store's login expires partway, sign in with `purchases account login` again. That sync then starts over, because you may have signed in as a different customer.
+
 ### Store names
 
 | Store | Name |

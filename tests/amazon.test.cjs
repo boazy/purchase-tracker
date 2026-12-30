@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { recorder } = require('./progress.cjs');
 
 const amazon = new Function(`${readFileSync(path.join(__dirname, '../src/amazon.js'), 'utf8')};return amazon`)();
 
@@ -74,8 +75,9 @@ const detailsPage = ({ id, date, shipments, summary }) => `
   </div></div></div>
 </div></body></html>`;
 
-async function run({ start, pages, since = null }) {
+async function run({ start, pages, since = null, saved }) {
   const visited = [];
+  const record = recorder(saved);
   const emitted = [];
   const show = async (url) => {
     const html = pages[url];
@@ -84,6 +86,7 @@ async function run({ start, pages, since = null }) {
   };
   await show(start);
   await amazon({
+    progress: record.progress,
     page,
     start,
     since,
@@ -93,7 +96,7 @@ async function run({ start, pages, since = null }) {
       emitted.push(line);
     },
   });
-  return { visited, emitted };
+  return { visited, emitted, orders: record.orders(), status: record.finished() };
 }
 
 const JP = 'https://www.amazon.co.jp';
@@ -269,6 +272,9 @@ test('Amazon.co.za: rand amounts', async () => {
     }),
   };
   const { emitted } = await run({ start: `${ZA}/your-orders/orders`, pages });
+  const resumed = await run({ start: `${ZA}/your-orders/orders`, pages, saved: [[emitted[0].order_id, []]] });
+  assert.deepEqual(resumed.orders, []);
+  assert.equal(resumed.status.resumed, 1);
   assert.deepEqual(emitted, [
     { reference: '404-1234567-1234567:B0ZA000001', title: 'Hiking Backpack', purchased: '2025-02-14', currency: 'ZAR', total: '1299.00', quantity: 1, order_id: '404-1234567-1234567', status: 'delivered', delivered: '2025-02-18', shipping: '50.00' },
   ]);

@@ -1,4 +1,4 @@
-async function shopify({page, start, visit, emit, since}) {
+async function shopify({page, start, visit, emit, since, progress}) {
   const MONTHS = ['january','february','march','april','may','june','july','august','september','october','november','december'];
   const CURRENCIES = new Set(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : []);
   const pad = n => String(n).padStart(2, '0');
@@ -160,6 +160,7 @@ async function shopify({page, start, visit, emit, since}) {
     async function modern() {
       const placed = o => day(o.processedAt || o.createdAt);
       for (;;) {
+        progress.list({found: orders.size});
         if (since && [...orders.values()].some(o => (placed(o) || '9999') < since)) break;
         if (!pageInfo?.hasNextPage) break;
         const before = orders.size;
@@ -181,11 +182,13 @@ async function shopify({page, start, visit, emit, since}) {
       const lineOk = li => li && (li.name || li.title) && Number.isInteger(li.quantity) && (li.totalPrice || li.currentTotalPrice || li.price);
       const ready = o => o.name && placed(o) && complete(o.lineItems) && nodes(o.lineItems).length && nodes(o.lineItems).every(lineOk);
 
-      for (const id of [...orders.keys()]) {
+      const wanted = [...orders.keys()].filter(id => !(since && (placed(orders.get(id)) || '9999') < since));
+      progress.list({found: wanted.length, total: wanted.length});
+      for (const id of wanted) {
         let order = orders.get(id);
         const date = placed(order);
         if (!date) throw Error('Shopify order without date');
-        if (since && date < since) continue;
+        if (!progress.begin(id, date)) continue;
         const n = id.split('/').pop();
         const detailsUrl = links.get(n) || `${base}/orders/${n}`;
         if (!ready(order)) {
@@ -239,6 +242,7 @@ async function shopify({page, start, visit, emit, since}) {
           if (when) line.delivered = when;
           await emit(line, detailsUrl);
         }
+        progress.end();
       }
     }
 
@@ -326,10 +330,16 @@ async function shopify({page, start, visit, emit, since}) {
         throw Error('Unknown Shopify account layout');
       }
       const pages = new Set([page.url()]);
+      let listed = 0;
       outer: for (;;) {
-        for (const entry of list.orders) {
-          const hinted = day(entry.time) || day(entry.date);
+        const dated = list.orders.map(entry => day(entry.time) || day(entry.date));
+        const cut = dated.findIndex(date => since && date && date < since);
+        listed += cut < 0 ? dated.length : cut;
+        progress.list({found: listed, total: cut < 0 && list.next ? null : listed});
+        for (const [index, entry] of list.orders.entries()) {
+          const hinted = dated[index];
           if (since && hinted && hinted < since) break outer;
+          if (!progress.begin(entry.href, hinted)) continue;
           await visit(entry.href);
           const order = await readOrder();
           if (!order) throw Error('Unknown Shopify order layout');
@@ -365,6 +375,7 @@ async function shopify({page, start, visit, emit, since}) {
             if (status) line.status = status;
             await emit(line, entry.href);
           }
+          progress.end();
         }
         if (!list.next || pages.has(list.next)) break;
         pages.add(list.next);

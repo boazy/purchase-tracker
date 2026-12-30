@@ -107,8 +107,43 @@ async function signInBrowser(dir) {
     ignoreDefaultArgs:['--disable-extensions','--disable-background-networking']});
 }
 
+// Tells the caller what has been read, one JSON object per line. An order is sent only once it is
+// complete, so the caller can keep it and list it in `saved` when an interrupted sync continues.
+function tracker(saved, write) {
+  const known = new Map(saved);
+  const state = {done:0,resumed:0,found:0,total:null,oldest:null,date:null};
+  let order = null;
+  const update = changes => {
+    // `date` is how far back the sync has reached; lists may revisit newer orders.
+    const {date, ...rest} = changes;
+    Object.assign(state, rest);
+    if (date && (!state.date || date < state.date)) state.date = date;
+    write({type:'status',...state});
+  };
+  return {
+    references: [...known.values()].flat(),
+    // Reports a listing: orders `found` so far, the exact `total` once known, the `oldest` possible date.
+    list: update,
+    // Starts an order, or returns false when an earlier attempt already read it.
+    begin(key, date) {
+      if (known.has(key)) {
+        update({done:state.done+1,resumed:state.resumed+1,date});
+        return false;
+      }
+      order = {key,date:date ?? null,lines:[]};
+      return true;
+    },
+    add(line) { order.lines.push(line); },
+    end() {
+      write({type:'order',...order});
+      update({done:state.done+1,date:order.date});
+      order = null;
+    },
+  };
+}
+
 async function session(options, adapter, orderLink) {
-  const {login, profile, start, hosts, since, cookies: copied} = options;
+  const {login, profile, start, hosts, since, cookies: copied, saved: earlier = []} = options;
   const state = path.join(profile, 'session.json');
   fs.mkdirSync(profile, {recursive:true,mode:0o700});
   // Copied cookies are checked headlessly, the same way a later sync will use them.
@@ -137,15 +172,16 @@ async function session(options, adapter, orderLink) {
       if (!response?.ok()) throw Error('Store returned an error page');
     };
     if (!interactive) await visit(start);
-    const seen = new Set();
+    const progress = tracker(earlier, event => process.stdout.write(JSON.stringify(event)+'\n'));
+    const seen = new Set(progress.references);
     const emit = async (line, url) => {
       if (url) line.order_url = orderLink(url, hosts);
       if (!line.reference || seen.has(line.reference)) throw Error('Missing or repeated order line');
       seen.add(line.reference);
-      if (!since || line.purchased >= since) process.stdout.write(JSON.stringify(line)+'\n');
+      if (!since || line.purchased >= since) progress.add(line);
     };
     if (!login) {
-      try { await adapter({page,start,visit,emit,since}); }
+      try { await adapter({page,start,visit,emit,since,progress}); }
       catch (error) {
         if (Object.hasOwn(FAILURES, error.message)) throw error;
         throw Error('Order parsing failed');
@@ -167,4 +203,4 @@ function failSession(error) {
   process.exitCode = Object.hasOwn(FAILURES, error.message) ? FAILURES[error.message] : 1;
 }
 
-module.exports = { cookies, allowed, session };
+module.exports = { cookies, allowed, session, tracker };

@@ -1,4 +1,4 @@
-async function amazon({ page, start, visit, emit, since }) {
+async function amazon({ page, start, visit, emit, since, progress }) {
   const HOST_CURRENCY = {
     'co.jp': 'JPY', com: 'USD', ca: 'CAD', 'com.mx': 'MXN', 'com.br': 'BRL', 'co.uk': 'GBP',
     de: 'EUR', fr: 'EUR', it: 'EUR', es: 'EUR', nl: 'EUR', 'com.be': 'EUR', ie: 'EUR',
@@ -254,6 +254,7 @@ async function amazon({ page, start, visit, emit, since }) {
       if (!list.filter) throw new Error(`amazon: unrecognized order history page ${next}`);
       if (!list.cards.length && list.next) throw new Error(`amazon: no orders parsed on paginated page ${next}`);
       let reachedCutoff = false;
+      let reached = null;
       for (const card of list.cards) {
         const id = (card.header.match(ID) || card.text.match(ID) || [])[1];
         if (!id) throw new Error(`amazon: order card without order number on ${next}`);
@@ -263,6 +264,7 @@ async function amazon({ page, start, visit, emit, since }) {
           if (filter.ordered) { reachedCutoff = true; break; }
           continue;
         }
+        reached = date;
         if (orders.has(id)) continue;
         const href = card.details && absolute(card.details);
         const fallback = id.startsWith('D')
@@ -270,6 +272,7 @@ async function amazon({ page, start, visit, emit, since }) {
           : `/your-orders/order-details?orderID=${id}`;
         orders.set(id, { id, date, details: href || new URL(fallback, origin).href, statuses: card.statuses, asins: card.asins });
       }
+      progress.list({ found: orders.size, date: reached });
       next = !reachedCutoff && list.next ? absolute(list.next) : null;
       if (list.next && !next && !reachedCutoff) throw new Error(`amazon: off-site pagination link ${list.next}`);
     }
@@ -282,7 +285,9 @@ async function amazon({ page, start, visit, emit, since }) {
   const SUBTOTAL = /商品の小計|item\(s\) subtotal|items? subtotal|^subtotal|zwischensumme|sous-total|subtotale|subtotaal|delsumma|suma częściowa|ara toplam/i;
   const TOTAL = /合計|請求額|total|summe|gesamt|totale|totaal|totalt|suma|toplam/i;
 
+  progress.list({ total: orders.size });
   for (const order of orders.values()) {
+    if (!progress.begin(order.id, order.date)) continue;
     await go(order.details);
     const details = await readDetails();
     const shown = ((details.id && details.id.match(ID)) || details.page.match(ID) || [])[1];
@@ -373,6 +378,7 @@ async function amazon({ page, start, visit, emit, since }) {
       delete line.asin;
       await emit(line, order.details);
     }
+    progress.end();
   }
 }
 

@@ -1,10 +1,11 @@
-use crate::ledger::Purchase;
-use eyre::{Result, WrapErr, ensure, eyre};
+use crate::{ledger::Purchase, progress::Status};
+use eyre::{Result, WrapErr, ensure};
 use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -163,7 +164,7 @@ impl Store {
 
 /// Returns the directory holding Playwright, installing the pinned version when it is missing
 /// or differs from the one this build expects.
-fn runtime(dir: &Path) -> Result<PathBuf> {
+pub fn runtime(dir: &Path) -> Result<PathBuf> {
     let lock = include_bytes!("../package-lock.json");
     let runtime = dir.join("browser-runtime");
     let locked = runtime.join("package-lock.json");
@@ -190,9 +191,72 @@ fn runtime(dir: &Path) -> Result<PathBuf> {
     Ok(runtime)
 }
 
+/// Identifies an order in a store's list, before its details are read.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OrderKey(String);
+impl OrderKey {
+    pub fn new(key: String) -> Self {
+        Self(key)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A purchase line as the store adapter reported it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RawLine(serde_json::Map<String, serde_json::Value>);
+impl RawLine {
+    pub fn purchase(&self, source: &StoreAccount) -> Result<Purchase> {
+        let mut fields = self.0.clone();
+        fields.insert("source".into(), source.as_str().into());
+        serde_json::from_value(fields.into()).wrap_err("invalid purchase line from store")
+    }
+    fn reference(&self) -> Option<&serde_json::Value> {
+        self.0.get("reference")
+    }
+}
+
+/// An order an interrupted sync already read.
+pub struct SavedOrder {
+    pub key: OrderKey,
+    pub lines: Vec<RawLine>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Event {
+    Status(Status),
+    /// An order that was read completely.
+    Order {
+        key: OrderKey,
+        date: Option<Date>,
+        lines: Vec<RawLine>,
+    },
+}
+
+/// Why the browser bridge stopped.
+#[derive(Debug)]
+pub struct Failure {
+    message: String,
+    /// The user has to register the store again before another sync can work.
+    pub sign_in: bool,
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Failure {}
+
 pub enum Access<'a> {
-    /// Reuse the saved session to read orders.
-    Sync { since: Option<Date> },
+    /// Reuse the saved session to read orders, except those already saved.
+    Sync {
+        since: Option<Date>,
+        saved: &'a [SavedOrder],
+    },
     /// Open Chrome for the user to sign in, then save the session.
     SignIn,
     /// Save a session from copied cookies if the store accepts them.
@@ -203,20 +267,31 @@ pub fn run(
     dir: &Path,
     store: &Store,
     profile: &Path,
-    source: &StoreAccount,
     access: Access,
-) -> Result<Vec<Purchase>> {
+    mut on_event: impl FnMut(Event) -> Result<()>,
+) -> Result<()> {
     let cwd = runtime(dir)?;
-    let (since, login, cookies) = match access {
-        Access::Sync { since } => (since, false, None),
+    let copied = matches!(access, Access::Cookies(_));
+    let (since, login, input) = match access {
+        Access::Sync { since, saved } => {
+            let orders: Vec<_> = saved
+                .iter()
+                .map(|order| {
+                    let references: Vec<_> =
+                        order.lines.iter().filter_map(RawLine::reference).collect();
+                    (&order.key, references)
+                })
+                .collect();
+            (since, false, Some(serde_json::to_string(&orders)?))
+        }
         Access::SignIn => (None, true, None),
-        Access::Cookies(text) => (None, true, Some(text)),
+        Access::Cookies(text) => (None, true, Some(text.to_owned())),
     };
-    // `cookies` only announces that they follow on stdin; arguments are visible to other processes.
-    let options = json!({"login":login,"cookies":cookies.is_some(),"profile":profile,"browser":dir.join("sign-in-browser"),"start":store.start.as_str(),"hosts":store.hosts,"since":since});
+    // Cookies and order numbers follow on stdin, because arguments are visible to other processes.
+    let options = json!({"login":login,"cookies":copied,"profile":profile,"browser":dir.join("sign-in-browser"),"start":store.start.as_str(),"hosts":store.hosts,"since":since});
     // Only trusted bundled code is evaluated. Never interpolate URLs or account input.
     let code = format!(
-        "{}\n{}\n{}\nconst options=JSON.parse(process.argv[1]);\nif(options.cookies) options.cookies=fs.readFileSync(0,'utf8');\nsession(options,{},orderLink).catch(failSession);",
+        "{}\n{}\n{}\nconst options=JSON.parse(process.argv[1]);\nif(options.cookies) options.cookies=fs.readFileSync(0,'utf8');\nelse if(!options.login) options.saved=JSON.parse(fs.readFileSync(0,'utf8'));\nsession(options,{},orderLink).catch(failSession);",
         include_str!("browser.cjs"),
         include_str!("links.js"),
         store.script,
@@ -228,24 +303,37 @@ pub fn run(
         .arg("-e")
         .arg(code)
         .arg(options.to_string())
-        .stdin(match cookies {
+        .stdin(match input {
             Some(_) => Stdio::piped(),
             None => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     let mut child = command.spawn().wrap_err("starting browser bridge")?;
-    if let (Some(text), Some(mut stdin)) = (cookies, child.stdin.take()) {
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         match stdin.write_all(text.as_bytes()) {
             // The exit status explains why the bridge stopped reading.
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
             _ => {}
         }
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let reason = match output.status.code() {
-            Some(10) if cookies.is_some() => {
+    let stdout = child.stdout.take().expect("stdout is piped");
+    for line in BufReader::new(stdout).lines() {
+        let handled = line
+            .map_err(eyre::Report::from)
+            .and_then(|line| serde_json::from_str(&line).wrap_err("invalid browser event"))
+            .and_then(&mut on_event);
+        if let Err(error) = handled {
+            // Dropping stdout ends the bridge, which closes Chrome.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        let reason = match status.code() {
+            Some(10) if copied => {
                 "the store asked to sign in, so it did not accept the copied cookies; open your order history in that browser, profile and container to refresh the session, then retry, or sign in with `purchases account login` without --from or --cookies"
             }
             Some(10) => "session expired or login required; run account login again",
@@ -259,23 +347,11 @@ pub fn run(
             Some(16) => "the sign-in window was closed before your order history appeared",
             _ => "browser failed; check Chrome and the saved profile",
         };
-        eyre::bail!(
-            "{}: {reason}. No purchases or checkpoint committed",
-            store.key.0
-        );
+        return Err(Failure {
+            message: format!("{}: {reason}", store.key.0),
+            sign_in: matches!(status.code(), Some(10 | 14)),
+        }
+        .into());
     }
-    output
-        .stdout
-        .split(|b| *b == b'\n')
-        .filter(|l| !l.is_empty())
-        .map(|line| purchase(serde_json::from_slice(line)?, source))
-        .collect()
-}
-
-fn purchase(mut record: serde_json::Value, source: &StoreAccount) -> Result<Purchase> {
-    let fields = record
-        .as_object_mut()
-        .ok_or_else(|| eyre!("invalid order record"))?;
-    fields.insert("source".into(), source.as_str().into());
-    serde_json::from_value(record).wrap_err("invalid purchase line from store")
+    Ok(())
 }

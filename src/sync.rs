@@ -1,11 +1,12 @@
 use crate::{
-    browser::{self, Access, Store},
+    browser::{self, Access, Event, OrderKey, SavedOrder, Store, StoreAccount},
     config::Config,
     cookies::{self, Browser},
     ledger, mail,
+    progress::{Display, Row, Status, orders, plural},
 };
 use clap::{Args, Subcommand};
-use eyre::{Result, WrapErr, ensure};
+use eyre::{Result, WrapErr, ensure, eyre};
 use jiff::{ZonedDateTime, civil::Date};
 use rusqlite::{Connection, params};
 use std::{
@@ -82,7 +83,7 @@ pub struct Sync {
     /// Scan all registered stores and opted-in Gmail accounts
     #[arg(long)]
     all: bool,
-    /// Ignore checkpoints, retaining configured history cutoffs
+    /// Read the whole configured history again, not only recent orders
     #[arg(long)]
     full: bool,
     /// Maximum new messages per registered Gmail account
@@ -96,16 +97,24 @@ fn lock(db: &Connection, dir: &Path) -> Result<fs::File> {
         .wrap_err("another account operation or sync is running")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS stores(source TEXT PRIMARY KEY,store TEXT NOT NULL,account TEXT NOT NULL,last_scan TEXT,history TEXT);
         DROP TABLE IF EXISTS browser_profiles;
-        CREATE TABLE IF NOT EXISTS mail_accounts(account TEXT PRIMARY KEY);")?;
+        CREATE TABLE IF NOT EXISTS mail_accounts(account TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS sync_orders(source TEXT NOT NULL,key TEXT NOT NULL,scope TEXT NOT NULL,purchased TEXT,lines TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(source,key));")?;
     Ok(file)
 }
 
 impl Target {
-    fn resolve(&self, dir: &Path) -> Result<(Store, browser::StoreAccount, PathBuf)> {
+    fn resolve(&self, dir: &Path) -> Result<(Store, StoreAccount, PathBuf)> {
         let store = Store::parse(&self.store)?;
         let source = store.account(&self.account);
         let profile = dir.join("profiles").join(source.as_str());
         Ok((store, source, profile))
+    }
+
+    /// The account label matters only when it is not the default one.
+    fn name(&self) -> Result<String> {
+        let source = Store::parse(&self.store)?.account(&self.account);
+        let name = source.as_str();
+        Ok(name.strip_suffix(":default").unwrap_or(name).to_owned())
     }
 }
 
@@ -134,7 +143,9 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
                 (None, None) => None,
             };
             let access = copied.as_deref().map_or(Access::SignIn, Access::Cookies);
-            browser::run(dir, &store, &profile, &source, access)?;
+            browser::run(dir, &store, &profile, access, |_| Ok(()))?;
+            // The new session may belong to a different customer.
+            db.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
             db.execute(
                 "INSERT OR REPLACE INTO stores(source,store,account) VALUES(?,?,?)",
                 params![source.as_str(), target.store, target.account.0],
@@ -147,9 +158,10 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
                 fs::remove_dir_all(profile)?;
             }
             db.execute("DELETE FROM stores WHERE source=?", [source.as_str()])?;
+            db.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
         }
         Accounts::List => {
-            let mut stmt=db.prepare("SELECT source,coalesce(last_scan,'never') FROM stores UNION ALL SELECT 'gmail:'||account,'review only' FROM mail_accounts ORDER BY 1")?;
+            let mut stmt=db.prepare("SELECT source,coalesce(last_scan,'never')||coalesce((SELECT ' (interrupted, '||count(*)||iif(count(*)=1,' order',' orders')||' saved)' FROM sync_orders o WHERE o.source=stores.source HAVING count(*)>0),'') FROM stores UNION ALL SELECT 'gmail:'||account,'review only' FROM mail_accounts ORDER BY 1")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 println!("{}\t{}", row.get::<_, String>(0)?, row.get::<_, String>(1)?);
@@ -181,13 +193,45 @@ fn window(cutoff: Option<Date>, last: Option<Date>) -> Result<Option<Date>> {
     ))
 }
 
+/// Forgets orders an interrupted sync read for another period, or that may have changed since.
+fn expire_orders(db: &Connection, source: &StoreAccount, scope: &str) -> Result<()> {
+    // A regular sync revisits orders of the last 30 days because they still change. For the same
+    // reason, saved orders that were that recent are read again after a day.
+    db.execute(
+        "DELETE FROM sync_orders WHERE source=?1 AND (scope<>?2 OR (read_at<unixepoch()-86400
+           AND (purchased IS NULL OR purchased>=date(read_at,'unixepoch','-30 days'))))",
+        params![source.as_str(), scope],
+    )?;
+    Ok(())
+}
+
+fn saved_orders(db: &Connection, source: &StoreAccount) -> Result<Vec<SavedOrder>> {
+    let mut stmt = db.prepare("SELECT key,lines FROM sync_orders WHERE source=? ORDER BY rowid")?;
+    let mut rows = stmt.query([source.as_str()])?;
+    let mut saved = Vec::new();
+    while let Some(row) = rows.next()? {
+        saved.push(SavedOrder {
+            key: OrderKey::new(row.get(0)?),
+            lines: serde_json::from_str(row.get_ref(1)?.as_str()?)?,
+        });
+    }
+    Ok(saved)
+}
+
+struct Synced {
+    read: usize,
+    changed: usize,
+}
+
 fn store_sync(
     db: &mut Connection,
     cfg: &Config,
     dir: &Path,
-    target: Target,
+    target: &Target,
     full: bool,
-) -> Result<()> {
+    row: &mut Row,
+) -> Result<Synced> {
+    row.start("opening the store");
     let (store, source, profile) = target.resolve(dir)?;
     let today = ZonedDateTime::now().date();
     let (last, history): (Option<String>, Option<String>) = db
@@ -204,30 +248,122 @@ fn store_sync(
         last.map(|s| s.parse()).transpose()?
     };
     let since = window(cfg.cutoff(false, today)?, last)?;
-    let lines = browser::run(dir, &store, &profile, &source, Access::Sync { since })?;
+    let scope = format!("{policy} after {last:?}");
+    expire_orders(db, &source, &scope)?;
+    let saved = saved_orders(db, &source)?;
+    let mut latest = Status::default();
+    let access = Access::Sync {
+        since,
+        saved: &saved,
+    };
+    let read = browser::run(dir, &store, &profile, access, |event| {
+        match event {
+            Event::Status(status) => {
+                row.store(&status, since, today);
+                latest = status;
+            }
+            Event::Order { key, date, lines } => {
+                for line in &lines {
+                    ledger::check(&line.purchase(&source)?)?;
+                }
+                db.prepare_cached(
+                    "INSERT OR REPLACE INTO sync_orders VALUES(?,?,?,?,?,unixepoch())",
+                )?
+                .execute(params![
+                    source.as_str(),
+                    key.as_str(),
+                    scope,
+                    date.map(|date| date.to_string()),
+                    serde_json::to_string(&lines)?
+                ])?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = read {
+        let kept = saved_orders(db, &source)?.len();
+        let sign_in = error
+            .downcast_ref::<browser::Failure>()
+            .is_some_and(|failure| failure.sign_in);
+        return Err(match (kept, sign_in) {
+            (0, _) => error,
+            // Signing in drops saved orders, because it may be as a different customer.
+            (_, true) => eyre!(
+                "{error}. The next sync then starts over; {} read so far will be read again",
+                orders(kept)
+            ),
+            (_, false) => eyre!(
+                "{error}. {} saved; sync again to continue from there",
+                orders(kept)
+            ),
+        });
+    }
+    // The ledger changes only now, because matching receipts needs all orders at once.
+    row.step("updating the ledger");
+    let mut lines = Vec::new();
+    for order in saved_orders(db, &source)? {
+        for line in &order.lines {
+            lines.push(line.purchase(&source)?);
+        }
+    }
     let changed = ledger::import_store(db, lines, since)?;
     // A crash here only replays idempotent evidence. Never move the checkpoint ahead of the ledger.
-    db.execute(
+    let tx = db.transaction()?;
+    tx.execute(
         "UPDATE stores SET last_scan=?,history=? WHERE source=?",
         params![today.to_string(), policy, source.as_str()],
     )?;
-    println!("{}: {changed} lines changed", source.as_str());
-    Ok(())
+    tx.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
+    tx.commit()?;
+    Ok(Synced {
+        read: latest.done,
+        changed,
+    })
+}
+
+/// Syncs one store and shows its result.
+fn show_store(
+    db: &mut Connection,
+    cfg: &Config,
+    dir: &Path,
+    target: &Target,
+    full: bool,
+    display: &Display,
+    mut row: Row,
+) -> Result<()> {
+    match store_sync(db, cfg, dir, target, full, &mut row) {
+        Ok(Synced { read, changed }) => {
+            let result = format!(
+                "{} read · {} new or changed",
+                orders(read),
+                plural(changed, "item")
+            );
+            if !display.shows_results() {
+                println!("{}: {result}", target.name()?);
+            }
+            row.succeed(result);
+            Ok(())
+        }
+        Err(error) => {
+            row.fail("failed".into());
+            Err(error)
+        }
+    }
 }
 
 pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<()> {
     let _guard = lock(db, dir)?;
     if let Some(store) = args.store {
-        return store_sync(
-            db,
-            cfg,
-            dir,
-            Target {
-                store,
-                account: args.account,
-            },
-            args.full,
-        );
+        let target = Target {
+            store,
+            account: args.account,
+        };
+        let name = target.name()?;
+        // Playwright's installer writes to the terminal, so it must finish before anything is drawn.
+        browser::runtime(dir)?;
+        let display = Display::new([name.as_str()].into_iter());
+        let row = display.add(&name);
+        return show_store(db, cfg, dir, &target, args.full, &display, row);
     }
     let stores = db
         .prepare("SELECT store,account FROM stores ORDER BY source")?
@@ -243,36 +379,73 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
         !stores.is_empty() || !accounts.is_empty(),
         "register a store or Gmail account first"
     );
-    let mut errors = 0;
+    let mut targets = Vec::new();
     for (store, label) in stores {
-        if let Err(e) = store_sync(
-            db,
-            cfg,
-            dir,
-            Target {
-                store,
-                account: label.parse()?,
-            },
-            args.full,
-        ) {
-            eprintln!("{e}");
-            errors += 1;
+        let target = Target {
+            store,
+            account: label.parse()?,
+        };
+        targets.push((target.name()?, target));
+    }
+    let accounts: Vec<_> = accounts
+        .into_iter()
+        .map(|account| (format!("gmail:{account}"), account))
+        .collect();
+    if !targets.is_empty() {
+        browser::runtime(dir)?;
+    }
+    let names = targets.iter().map(|(name, _)| name.as_str());
+    let display = Display::new(names.chain(accounts.iter().map(|(name, _)| name.as_str())));
+    // Every source is listed from the start, so it is clear what is still to come.
+    let targets: Vec<_> = targets
+        .into_iter()
+        .map(|(name, target)| (display.add(&name), target))
+        .collect();
+    let accounts: Vec<_> = accounts
+        .into_iter()
+        .map(|(name, account)| (display.add(&name), name, account))
+        .collect();
+    let sources = targets.len() + accounts.len();
+    let mut errors = Vec::new();
+    let mut review = Vec::new();
+    for (row, target) in targets {
+        if let Err(error) = show_store(db, cfg, dir, &target, args.full, &display, row) {
+            errors.push(error.to_string());
         }
     }
-    for account in accounts {
-        match mail::discover(db, cfg, &account, args.mail_limit, args.full) {
-            Ok(n) => println!(
-                "Gmail: {n} new messages processed; run `purchases mail scan {account} --limit 0` to review"
-            ),
+    for (mut row, name, account) in accounts {
+        row.start("searching mail");
+        let limit = args.mail_limit;
+        match mail::discover(db, cfg, &account, limit, args.full, |n| row.mail(n, limit)) {
+            Ok(n) => {
+                let result = format!("{} read", plural(n, "new message"));
+                if !display.shows_results() {
+                    println!("{name}: {result}");
+                }
+                row.succeed(result);
+                if n > 0 {
+                    review.push(account);
+                }
+            }
             Err(_) => {
-                eprintln!("Gmail scan failed; check gog and harness authentication");
-                errors += 1;
+                row.fail("failed".into());
+                errors.push(format!(
+                    "{name}: scan failed; check gog and harness authentication"
+                ));
             }
         }
     }
+    for account in review {
+        println!("Review new receipts with `purchases mail scan {account} --limit 0`");
+    }
+    for error in &errors {
+        eprintln!("{} {error}", console::style("✗").for_stderr().red().bold());
+    }
     ensure!(
-        errors == 0,
-        "{errors} sources failed; other sources retained their progress"
+        errors.is_empty(),
+        "{} of {} failed",
+        errors.len(),
+        plural(sources, "source")
     );
     Ok(())
 }
@@ -280,6 +453,40 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_orders_expire_only_while_they_can_still_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        let _guard = lock(&db, dir.path()).unwrap();
+        let account = |label: &str| {
+            Store::parse("rakuten")
+                .unwrap()
+                .account(&label.parse().unwrap())
+        };
+        let source = account("default");
+        for (key, scope, purchased, read) in [
+            ("recent, read today", "a", Some("-3 days"), "-1 hours"),
+            ("recent, read long ago", "a", Some("-9 days"), "-2 days"),
+            ("settled, read long ago", "a", Some("-90 days"), "-9 days"),
+            ("undated, read long ago", "a", None, "-2 days"),
+            ("other period", "b", Some("-90 days"), "-1 hours"),
+        ] {
+            db.execute(
+                "INSERT INTO sync_orders VALUES(?,?,?,date('now',?),'[]',unixepoch('now',?))",
+                params![source.as_str(), key, scope, purchased, read],
+            )
+            .unwrap();
+        }
+        expire_orders(&db, &account("other"), "a").unwrap();
+        assert_eq!(saved_orders(&db, &source).unwrap().len(), 5);
+        expire_orders(&db, &source, "a").unwrap();
+        let kept: Vec<_> = saved_orders(&db, &source)
+            .unwrap()
+            .into_iter()
+            .map(|order| order.key.as_str().to_owned())
+            .collect();
+        assert_eq!(kept, ["recent, read today", "settled, read long ago"]);
+    }
     #[test]
     fn overlap_never_widens_history() {
         let last = Some("2026-12-30".parse().unwrap());

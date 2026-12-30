@@ -266,6 +266,11 @@ pub fn import(db: &mut Connection, lines: Vec<Purchase>, cutoff: Option<Date>) -
     ingest(db, &lines, cutoff, false)
 }
 
+/// Reports a line the ledger would refuse, before it is kept for a later import.
+pub fn check(line: &Purchase) -> Result<()> {
+    line.observe().map(drop)
+}
+
 /// Adds unseen store lines and refreshes status, delivery, seller, order number and price details
 /// of known ones. Returns the number of lines added or changed.
 pub fn import_store(

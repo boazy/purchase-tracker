@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { recorder } = require('./progress.cjs');
 
 const shopify = new Function(readFileSync(path.join(__dirname, '../src/shopify.js'), 'utf8') + ';return shopify')();
 
@@ -12,7 +13,8 @@ test.before(async () => { browser = await chromium.launch({channel: 'chrome', he
 test.after(async () => { await browser?.close(); });
 
 // Serves fixtures offline; strings are HTML, functions build JSON from the request.
-async function run(routes, start, since = null) {
+async function run(routes, start, since = null, saved) {
+  const record = recorder(saved);
   const context = await browser.newContext();
   await context.route('**/*', async route => {
     const request = route.request();
@@ -37,9 +39,9 @@ async function run(routes, start, since = null) {
   };
   try {
     await visit(start);
-    await shopify({page, start, visit, emit, since});
+    await shopify({page, start, visit, emit, since, progress: record.progress});
   } finally { await context.close(); }
-  return {lines, visited};
+  return {lines, visited, orders: record.orders(), status: record.finished()};
 }
 
 const layout = body => `<!doctype html><html><head><title>Account</title></head><body>
@@ -279,6 +281,15 @@ test('new customer accounts: loads more orders and fetches truncated order detai
     order_id: '#3001', tax: '0.8', shipping: '3.5', status: 'unfulfilled'});
   assert.equal(byRef['#3000:61'].status, 'cancelled');
   assert.deepEqual(visited.filter(u => /\/orders\/\d+$/.test(u)), [`${accounts}/12345/account/orders/5001`]);
+});
+
+test('new customer accounts: continues without reading saved orders again', async () => {
+  const start = `${accounts}/12345/account/orders`;
+  const all = await run(modernRoutes, start);
+  const resumed = await run(modernRoutes, start, null, [[all.orders[0].key, []]]);
+  assert.equal(resumed.orders.length, all.orders.length - 1);
+  assert.equal(resumed.status.done, all.status.done);
+  assert.ok(!resumed.visited.some(u => /\/orders\/5001$/.test(u)));
 });
 
 test('new customer accounts: since stops loading older pages', async () => {

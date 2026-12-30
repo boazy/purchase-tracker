@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { recorder } = require('./progress.cjs');
 
 const aliexpress = new Function(readFileSync(path.join(__dirname, '../src/aliexpress.js'), 'utf8') + ';return aliexpress')();
 const START = 'https://www.aliexpress.com/p/order/index.html';
@@ -80,7 +81,8 @@ function detail({id, status, items, summary = []}) {
   </div></body></html>`;
 }
 
-async function run(t, {pages, details, since = null, cookie}) {
+async function run(t, {pages, details, since = null, cookie, saved}) {
+  const record = recorder(saved);
   const browser = await chromium.launch({channel: 'chrome', headless: true});
   t.after(() => browser.close());
   const context = await browser.newContext();
@@ -96,7 +98,7 @@ async function run(t, {pages, details, since = null, cookie}) {
     await page.setContent(detail(details[id]));
   };
   const emit = async line => { lines.push(JSON.parse(JSON.stringify(line))); };
-  return {page, visited, lines, result: aliexpress({page, start: START, visit, emit, since})};
+  return {page, visited, lines, record, result: aliexpress({page, start: START, visit, emit, since, progress: record.progress})};
 }
 
 const ORDERS = [
@@ -162,6 +164,16 @@ test('reads every page and order detail with per-line totals and currencies', as
     {reference: '8170000000000005:1005005', title: 'Phone case', purchased: '2025-01-15', currency: 'ILS',
       total: '38.70', quantity: 3, seller: 'Tel Aviv Direct', status: 'Closed', order_id: '8170000000000005'},
   ]);
+});
+
+test('continues an interrupted sync without reading saved orders again', async t => {
+  const all = await run(t, {pages: ORDERS, details: DETAILS});
+  await all.result;
+  const total = all.record.finished().done;
+  const resumed = await run(t, {pages: ORDERS, details: DETAILS, saved: all.record.orders().slice(1).map(o => [o.key, []])});
+  await resumed.result;
+  assert.equal(resumed.visited.length, 1);
+  assert.equal(resumed.record.finished().done, total);
 });
 
 test('stops paging once the list reaches orders before the cutoff', async t => {
@@ -244,6 +256,6 @@ test('treats an empty order list as no purchases', async t => {
   const page = await browser.newPage();
   await page.setContent('<div class="order-main"><div class="order-empty">No orders yet</div></div>');
   const lines = [];
-  await aliexpress({page, start: START, visit: async () => assert.fail('no visit expected'), emit: async l => lines.push(l), since: null});
+  await aliexpress({page, start: START, visit: async () => assert.fail('no visit expected'), emit: async l => lines.push(l), since: null, progress: recorder().progress});
   assert.deepEqual(lines, []);
 });

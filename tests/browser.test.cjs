@@ -244,10 +244,27 @@ test('a headless sync restores local session state, blocks login redirects and l
     await assert.rejects(visit('https://example.org/orders'),/Unexpected/);
   };
   await session({...options,login:true,cookies:copied},adapter);
+  const orderLink=new Function(fs.readFileSync(path.join(__dirname,'../src/links.js'),'utf8')+';return orderLink')();
   const state=path.join(profile,'session.json');
   assert.equal(fs.statSync(state).mode&0o777,0o600);
   await session(options,adapter);
   const saved=fs.readFileSync(state);
+  // Orders arrive one at a time and complete, and saved ones are skipped.
+  const written=[];
+  const write=t.mock.method(process.stdout,'write',text=>{ written.push(text); return true; });
+  try {
+    await session({...options,since:'2026-01-01',saved:[['old',['old#1']]]},async ({progress,emit})=>{
+      assert.equal(progress.begin('old','2026-03-01'),false);
+      assert.equal(progress.begin('new','2026-02-01'),true);
+      await emit({reference:'new#1',purchased:'2026-02-01'},start+'?orderID=1&token=x');
+      await emit({reference:'new#2',purchased:'2025-12-31'});
+      await assert.rejects(emit({reference:'old#1',purchased:'2026-02-01'}),/repeated/);
+      progress.end();
+    },orderLink);
+  } finally { write.mock.restore(); }
+  const events=written.filter(text=>text.startsWith('{"type"')).map(text=>JSON.parse(text));
+  assert.deepEqual(events.map(event=>[event.type,event.done]),[['status',1],['order',undefined],['status',2]]);
+  assert.deepEqual(events[1],{type:'order',key:'new',date:'2026-02-01',lines:[{reference:'new#1',purchased:'2026-02-01',order_url:start+'?orderID=1'}]});
   signedIn=false;
   await assert.rejects(session(options,adapter),/authentication required/);
   await assert.rejects(session({...options,login:true,cookies:copied},adapter),/authentication required/);

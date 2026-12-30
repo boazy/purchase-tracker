@@ -1,4 +1,4 @@
-async function rakuten({ page, start, visit, emit, since }) {
+async function rakuten({ page, start, visit, emit, since, progress }) {
   const LIST_URL = 'https://order.my.rakuten.co.jp/purchase-history/order-list';
   const ORDER_HOST = 'order.my.rakuten.co.jp';
   const BOOKS_HOST = 'books.rakuten.co.jp';
@@ -228,6 +228,7 @@ async function rakuten({ page, start, visit, emit, since }) {
 
   const seen = new Set();
   let newestAllowed = null;
+  let listed = 0;
   for (let pageNumber = 1; ; pageNumber++) {
     if (pageNumber > MAX_PAGES) fail(`more than ${MAX_PAGES} order list pages`);
     if (pageNumber > 1) await visit(listUrl(pageNumber));
@@ -258,7 +259,16 @@ async function rakuten({ page, start, visit, emit, since }) {
       else wanted.push(order);
     }
 
+    const more =
+      nav.nextActive ||
+      (nav.maxPage !== null && pageNumber < nav.maxPage) ||
+      (found !== null && size !== null && pageNumber * size < found) ||
+      (!nav.hasNextButton && nav.maxPage === null && found === null && orders.length >= (size || 25));
+    listed += wanted.length;
+    progress.list({ found: listed, total: reachedCutoff || !more ? listed : cutoff === null ? found : null });
+
     for (const order of wanted) {
+      if (!progress.begin(order.orderNumber, order.purchased)) continue;
       const target = detailTarget(order);
       await visit(target.url);
       const { lines, shipping } = target.kind === 'books' ? await booksLines(order) : await ichibaLines(order);
@@ -278,15 +288,10 @@ async function rakuten({ page, start, visit, emit, since }) {
         if (lines.length === 1 && shipping !== null) record.shipping = String(shipping);
         await emit(record, target.url);
       }
+      progress.end();
     }
 
-    if (reachedCutoff) break;
-    const more =
-      nav.nextActive ||
-      (nav.maxPage !== null && pageNumber < nav.maxPage) ||
-      (found !== null && size !== null && pageNumber * size < found) ||
-      (!nav.hasNextButton && nav.maxPage === null && found === null && orders.length >= (size || 25));
-    if (!more) break;
+    if (reachedCutoff || !more) break;
   }
 }
 
