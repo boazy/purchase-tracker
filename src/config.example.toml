@@ -1,0 +1,27 @@
+# Settings for purchases. Every setting is optional.
+# Lines starting with "#" are ignored. Remove the "#" before a setting to change it.
+# Except for model, the values shown are the defaults.
+
+# Currency that `purchases report` converts to, as a three-letter code.
+#reporting_currency = "JPY"
+
+# Agent program that runs LLM requests: "omp", "pi" or "opencode".
+#harness = "omp"
+
+# Model for the harness to use. Leave it out to use the harness's own default.
+#model = "provider/name"
+
+# How far back to read store orders: a number of days, or "all".
+#store_history = "all"
+
+# How far back to scan Gmail: a number of days, or "all".
+#mail_history = 30
+
+# Personal data to remove before text is sent to the model. [] turns this off.
+#redact = ["email", "phone", "url", "address", "card"]
+
+# More text to remove, as regular expressions, such as ['(?i)member\s*id:\s*\S+'].
+#redact_patterns = []
+
+# Exact text to remove, ignoring case, such as ["Jane Doe"].
+#redact_terms = []

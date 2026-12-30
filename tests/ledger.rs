@@ -55,6 +55,42 @@ fn original_amounts_and_normalized_substrings_survive_reimport() {
 }
 
 #[test]
+fn config_is_generated_once_and_shown_even_when_invalid() {
+    let app = App(tempfile::tempdir().unwrap());
+    let path = app.0.path().join("purchases/config.toml");
+    let location = path.to_str().unwrap();
+
+    let missing = app.ok(&["config", "show"]);
+    assert!(missing.contains(location) && missing.contains("does not exist"));
+    assert!(!path.exists());
+
+    assert!(app.ok(&["config", "generate"]).contains(location));
+    let example = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        app.ok(&["config", "show"]),
+        format!("# {location}\n{example}")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    app.write("purchases/config.toml", "mail_history = 'soon'");
+    assert!(!app.run(&["config", "generate"]).status.success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mail_history = 'soon'");
+    let invalid = app.run(&["config", "show"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stdout).ends_with("mail_history = 'soon'\n"));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("mail_history must be"));
+    // Neither command needs the ledger.
+    assert!(!app.0.path().join("purchases/purchases.db").exists());
+}
+
+#[test]
 fn conversion_uses_purchase_day_and_manual_rates_override_cache() {
     let app = App::seed();
     let db = rusqlite::Connection::open(app.0.path().join("purchases/purchases.db")).unwrap();

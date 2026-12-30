@@ -38,6 +38,9 @@ enum Command {
     Sync(sync::Sync),
     /// Manage daily sync via launchd or systemd
     Schedule(schedule::Schedule),
+    /// Create or show the config file
+    #[command(subcommand)]
+    Config(config::ConfigAction),
     /// Install skills that teach coding agents to use this tool
     #[command(subcommand)]
     Skills(skills::Skills),
@@ -121,6 +124,8 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Schedule(args) => return schedule::run(args),
         Command::Skills(action) => return skills::run(action),
+        // Before loading the config, so `show` can still print an invalid file.
+        Command::Config(action) => return config::run(action),
         Command::Mail(MailAction::Probe { account }) => return mail::probe(&account),
         _ => {}
     }
@@ -137,7 +142,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Account(action) => sync::accounts(&db, &dir, action)?,
         Command::Sync(args) => sync::run(&mut db, &cfg, &dir, args)?,
-        Command::Schedule(_) | Command::Skills(_) => unreachable!(),
+        Command::Schedule(_) | Command::Skills(_) | Command::Config(_) => unreachable!(),
         Command::Ask {
             question,
             search,

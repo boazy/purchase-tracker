@@ -1,21 +1,12 @@
 //! User configuration: `$XDG_CONFIG_HOME/purchases/config.toml`.
 //!
 //! Every key is optional; a missing file yields the defaults.
-//!
-//! ```toml
-//! reporting_currency = "JPY"   # ISO 4217 code
-//! harness = "omp"              # "omp", "pi" or "opencode"
-//! model = "anthropic/claude-sonnet-4-5"  # omit to use the harness default
-//! store_history = "all"        # days of store order history to import, or "all"
-//! mail_history = 30            # days of mail to scan, or "all"
-//! redact = ["email", "phone", "url", "address", "card"]  # built-in redactions; [] disables
-//! redact_patterns = ['(?i)member\s*id:\s*\S+']           # extra regexes -> "[redacted]"
-//! redact_terms = ["Jane Doe"]  # literal strings, case-insensitive -> "[redacted]"
-//! ```
+//! `config.example.toml` documents each key.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -28,6 +19,69 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 const APP_DIR: &str = "purchases";
 const CONFIG_FILE: &str = "config.toml";
 const DEFAULT_MAIL_HISTORY_DAYS: u32 = 30;
+const EXAMPLE: &str = include_str!("config.example.toml");
+
+#[derive(clap::Subcommand)]
+pub enum ConfigAction {
+    /// Create an example config file and print its location. Never overwrites an existing file
+    Generate,
+    /// Print the config file and its location, and check that it is valid
+    Show,
+}
+
+pub fn run(action: ConfigAction) -> Result<()> {
+    let path = config_path()?;
+    match action {
+        ConfigAction::Generate => {
+            generate(&path)?;
+            println!("Created {}", path.display());
+        }
+        ConfigAction::Show => match std::fs::read_to_string(&path) {
+            // The location is a comment, so the output is still a valid config file.
+            Ok(text) => {
+                println!("# {}", path.display());
+                print!("{text}");
+                if !text.is_empty() && !text.ends_with('\n') {
+                    println!();
+                }
+                Config::from_toml(&text)
+                    .wrap_err_with(|| format!("invalid config {}", path.display()))?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                println!(
+                    "# {} does not exist, so the defaults apply.",
+                    path.display()
+                );
+                println!("# Create it with `purchases config generate`. It would contain:\n");
+                print!("{EXAMPLE}");
+            }
+            Err(err) => {
+                return Err(err).wrap_err_with(|| format!("reading {}", path.display()));
+            }
+        },
+    }
+    Ok(())
+}
+
+fn generate(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // redact_terms can hold names and addresses.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = match options.open(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => bail!(
+            "{} already exists and was not changed; see it with `purchases config show`",
+            path.display()
+        ),
+        result => result.wrap_err_with(|| format!("creating {}", path.display()))?,
+    };
+    file.write_all(EXAMPLE.as_bytes())
+        .wrap_err_with(|| format!("writing {}", path.display()))
+}
 
 /// ISO 4217 currency code: exactly three ASCII letters, stored uppercase.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -232,7 +286,7 @@ impl Default for Config {
 impl Config {
     /// Loads `$XDG_CONFIG_HOME/purchases/config.toml` (default `~/.config`).
     pub fn load() -> Result<Self> {
-        Self::load_from(&config_home()?.join(APP_DIR).join(CONFIG_FILE))
+        Self::load_from(&config_path()?)
     }
 
     /// Loads a config file; a missing file yields the defaults.
@@ -309,6 +363,10 @@ impl Config {
         }
         text.into_owned()
     }
+}
+
+fn config_path() -> Result<PathBuf> {
+    Ok(config_home()?.join(APP_DIR).join(CONFIG_FILE))
 }
 
 /// `$XDG_CONFIG_HOME` (default `~/.config`).
@@ -493,6 +551,38 @@ mod tests {
                 "{bad:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn example_covers_every_setting_with_its_default() {
+        // Settings are "#key", prose is "# text".
+        let text: String = EXAMPLE
+            .lines()
+            .filter_map(|line| line.strip_prefix('#'))
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        // Naming every field makes a new setting fail to compile until it is added here.
+        let RawConfig {
+            reporting_currency: Some(_),
+            harness: Some(_),
+            model: Some(_),
+            store_history: Some(_),
+            mail_history: Some(_),
+            redact: Some(redact),
+            redact_patterns: _,
+            redact_terms: _,
+        } = toml::from_str(&text).unwrap()
+        else {
+            panic!("a setting is missing from the example:\n{text}");
+        };
+        assert_eq!(redact, Redaction::ALL);
+        assert!(text.contains("redact_patterns = []\nredact_terms = []\n"));
+        let (example, default) = (Config::from_toml(&text).unwrap(), Config::default());
+        assert_eq!(example.reporting_currency, default.reporting_currency);
+        assert_eq!(example.harness, default.harness);
+        assert_eq!(example.store_history, default.store_history);
+        assert_eq!(example.mail_history, default.mail_history);
     }
 
     #[test]

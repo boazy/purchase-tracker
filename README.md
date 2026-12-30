@@ -151,7 +151,12 @@ This runs `purchases sync --all` with launchd on macOS or a systemd user timer o
 
 ## Configuration
 
-Settings are read from `~/.config/purchases/config.toml`. All of them are optional. These are the defaults:
+```bash
+purchases config generate   # create an example config file and print its location
+purchases config show       # print the config file and its location, and check it
+```
+
+Settings are read from `~/.config/purchases/config.toml` each time a command runs. The file and every setting in it are optional. The generated file explains each setting and leaves them all commented out, so nothing changes until you edit it. `config generate` never overwrites an existing file. These are the defaults:
 
 ```toml
 reporting_currency = "JPY"
