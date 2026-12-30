@@ -126,7 +126,7 @@ purchases mail scan you@example.com > found.json  # find purchases
 purchases import found.json                       # add them after you review the file
 ```
 
-Scanning only suggests purchases. Nothing enters the ledger until you import it. `purchases mail add you@example.com` includes the account in `sync --all`.
+Scanning only suggests purchases. Nothing enters the ledger until you import it. A receipt that states no purchase date gets the date the email arrived. If a message cannot be read, the scan reports why, continues with the rest and tries that message again next time. `purchases mail add you@example.com` includes the account in `sync --all`.
 
 ## Names and categories
 

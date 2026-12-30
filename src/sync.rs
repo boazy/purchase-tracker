@@ -463,21 +463,24 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
         row.start("searching mail");
         let limit = args.mail_limit;
         match mail::discover(db, cfg, &account, limit, args.full, |n| row.mail(n, limit)) {
-            Ok(n) => {
-                let result = format!("{} read", plural(n, "new message"));
+            Ok(scan) => {
+                let result = scan.summary();
                 if !display.shows_results() {
                     println!("{name}: {result}");
                 }
-                row.succeed(result);
-                if n > 0 {
+                if let Some(problem) = scan.problem() {
+                    row.fail(result);
+                    errors.push(format!("{name}: {problem}"));
+                } else {
+                    row.succeed(result);
+                }
+                if scan.read > 0 {
                     review.push(account);
                 }
             }
-            Err(_) => {
+            Err(error) => {
                 row.fail("failed".into());
-                errors.push(format!(
-                    "{name}: scan failed; check gog and harness authentication"
-                ));
+                errors.push(format!("{name}: {error:#}"));
             }
         }
     }
