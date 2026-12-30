@@ -312,7 +312,9 @@ pub fn run(db: &mut Connection, cfg: &Config, dir: &Path, args: Sync) -> Result<
     }
     for account in accounts {
         match mail::discover(db, cfg, &account, args.mail_limit, args.full) {
-            Ok(n) => println!("Gmail: {n} new messages processed; run mail --limit 0 to review"),
+            Ok(n) => println!(
+                "Gmail: {n} new messages processed; run `purchases mail scan {account} --limit 0` to review"
+            ),
             Err(_) => {
                 eprintln!("Gmail scan failed; check gog and harness authentication");
                 errors += 1;

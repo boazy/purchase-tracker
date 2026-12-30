@@ -80,7 +80,7 @@ fn conversion_uses_purchase_day_and_manual_rates_override_cache() {
 #[test]
 fn reviewed_mail_survives_a_short_store_window() {
     let app = App(tempfile::tempdir().unwrap());
-    let review = ["mail", "--account", "test", "--limit", "0"];
+    let review = ["mail", "scan", "test", "--limit", "0"];
     app.ok(&review);
     app.write(
         "purchases/config.toml",

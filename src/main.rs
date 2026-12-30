@@ -51,17 +51,9 @@ enum Command {
         #[arg(long, default_value_t = 25)]
         limit: u32,
     },
-    /// Manage Gmail accounts or scan for purchases using gog and the configured LLM
-    #[command(args_conflicts_with_subcommands = true)]
-    Mail {
-        #[command(subcommand)]
-        action: Option<MailAction>,
-        /// Gmail account to scan
-        #[arg(long, required = true)]
-        account: Option<String>,
-        #[arg(long, default_value_t = 25)]
-        limit: usize,
-    },
+    /// Manage Gmail accounts and scan them for purchases
+    #[command(subcommand)]
+    Mail(MailAction),
     /// Import a JSON array of purchase lines, ignoring previously seen references
     Import { file: PathBuf },
     /// Print matching purchases as JSON lines (omit term to list all)
@@ -96,15 +88,19 @@ enum Command {
 
 #[derive(Subcommand)]
 enum MailAction {
+    /// Scan for purchases with gog and the configured LLM; print candidates for review
+    Scan {
+        account: String,
+        /// Maximum new messages to process; 0 only lists pending candidates
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
     /// Include this account in sync --all, sending redacted excerpts to the configured model
     Add { account: String },
     /// Stop scheduled scans without deleting reviewed purchases
     Remove { account: String },
     /// Check gog access without sending mail to a model or saving messages
-    Probe {
-        #[arg(long)]
-        account: String,
-    },
+    Probe { account: String },
 }
 
 fn parse_rate(input: &str) -> Result<(Currency, Decimal)> {
@@ -121,10 +117,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Schedule(args) => return schedule::run(args),
-        Command::Mail {
-            action: Some(MailAction::Probe { account }),
-            ..
-        } => return mail::probe(&account),
+        Command::Mail(MailAction::Probe { account }) => return mail::probe(&account),
         _ => {}
     }
     let cfg = Config::load()?;
@@ -150,15 +143,11 @@ fn main() -> Result<()> {
             limit,
         } => enrich::analyze(&db, &cfg, &question, &search, limit)?,
         Command::Enrich { limit } => enrich::run(&db, &cfg, limit)?,
-        Command::Mail {
-            action,
-            account,
-            limit,
-        } => match action {
-            Some(MailAction::Add { account }) => sync::add_mail(&db, &dir, &account)?,
-            Some(MailAction::Remove { account }) => sync::remove_mail(&db, &dir, &account)?,
-            Some(MailAction::Probe { .. }) => unreachable!(),
-            None => mail::scan(&db, &cfg, &account.expect("required for scans"), limit)?,
+        Command::Mail(action) => match action {
+            MailAction::Scan { account, limit } => mail::scan(&db, &cfg, &account, limit)?,
+            MailAction::Add { account } => sync::add_mail(&db, &dir, &account)?,
+            MailAction::Remove { account } => sync::remove_mail(&db, &dir, &account)?,
+            MailAction::Probe { .. } => unreachable!(),
         },
         Command::Import { file } => {
             let lines = serde_json::from_reader(fs::File::open(file)?)?;
