@@ -25,6 +25,10 @@ async function mercari({page, start, visit, emit, since, progress}) {
       };
       walk(root);
       flush();
+      // Prices put the yen sign and the number in separate boxes.
+      for (let i = out.length - 2; i >= 0; i--) {
+        if (/^[-−－–]?\s*[¥￥]$/.test(out[i]) && /^[\d,]+$/.test(out[i + 1])) out.splice(i, 2, out[i] + out[i + 1]);
+      }
       return out;
     };
     const links = () => {
@@ -187,6 +191,22 @@ async function mercari({page, start, visit, emit, since, progress}) {
     await gather();
   }
 
+  const PURCHASED = '購入日時|購入日|注文日時|注文日';
+  const detailStatus = lines => statusOf(lines.filter(l => /ました|ください|お待ち/.test(l)));
+  // Mercari fills a transaction page in after it loads. Wait until its details appear and stop changing.
+  const details = async () => {
+    const end = Date.now() + 20000;
+    let previous;
+    for (;;) {
+      const detail = await run('detail');
+      const current = JSON.stringify(detail);
+      const complete = isoDate(field(detail.lines, PURCHASED)) || detailStatus(detail.lines) === 'cancelled';
+      if ((complete && current === previous) || Date.now() > end) return detail;
+      previous = current;
+      await page.waitForTimeout(250);
+    }
+  };
+
   const done = new Set(progress.references);
   const send = async line => {
     if (done.has(line.reference)) return; // A multi-product Shops order is reachable from each product's entry.
@@ -204,13 +224,16 @@ async function mercari({page, start, visit, emit, since, progress}) {
     const id = new RegExp(LINK).test(path) && path.split('/').filter(Boolean).at(-1);
     if (!id) fail(`transaction ${entry.url} opened an unexpected page`);
     const where = `transaction ${id}`;
-    const {lines, items, products} = await run('detail');
-    const status = listStatus ?? statusOf(lines.filter(l => /ました|ください|お待ち/.test(l)));
+    const {lines, items, products} = await details();
+    const status = listStatus ?? detailStatus(lines);
     if (status === 'cancelled') { progress.end(); continue; }
-    const purchased = isoDate(field(lines, '購入日時|購入日|注文日時|注文日'));
-    if (!purchased) fail(`${where} has no purchase date`);
+    const purchased = isoDate(field(lines, PURCHASED));
+    if (!purchased) {
+      const notice = await run('broken');
+      fail(notice ? `${where} did not load; the page says "${notice}"` : `${where} has no purchase date`);
+    }
     const order = /^[A-Za-z0-9_-]+$/.exec(field(lines, '注文番号|注文ID|取引ID') || '')?.[0] ?? id;
-    const sellerText = field(lines, '出品者|ショップ名|ショップ');
+    const sellerText = field(lines, '出品者情報|出品者|ショップ名|ショップ');
     const seller = sellerText && plainLine(sellerText) && !/^[\d.\s]+$/.test(sellerText) ? sellerText : undefined;
     const delivered = isoDate(field(lines, '受取日時|受け取り日時|到着日時|取引完了日時'));
     const common = {purchased, currency: 'JPY', order_id: order, status, delivered, seller};

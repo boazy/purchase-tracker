@@ -94,7 +94,7 @@ function detail({ id, title, status, rows: info, seller = 'たなか商店' }) {
   return page('取引画面', `<section><p class="banner">${status}</p>
 <ol class="stepper"><li>購入</li><li>発送</li><li>受取評価</li><li>取引完了</li></ol>
 <a href="/item/${id}"><img alt="" width="80" height="80"><p>${title}</p></a>
-<div class="seller"><h3>出品者</h3><p>${seller}</p><p>(128)</p></div>
+<div class="seller"><h3>出品者情報</h3><p>${seller}</p><p>(128)</p></div>
 <dl>${rows(info)}</dl>
 <a href="/item/m99999999999"><p>この出品者のおすすめ</p></a></section>`);
 }
@@ -127,7 +127,7 @@ function site() {
     '/transaction/m10000000002': shadowDetail({ id: 'm10000000002', title: '文庫本 3冊セット',
       info: [['商品代金', '¥900'], ['支払い金額', '¥900'], ['購入日時', '2026/12/28 21:03']] }),
     '/transaction/m20000000001': detail({ id: 'm20000000001', title: 'レインジャケット M', status: '取引が完了しました',
-      rows: [['商品代金', '¥3,000'], ['クーポン利用', '-¥300'], ['支払い金額', '¥2,700'], ['購入日時', '2026年12月5日 08:00'], ['受取日時', '2026年12月8日 19:40']] }),
+      rows: [['商品代金', '<div>¥</div><div>3,000</div>'], ['クーポン利用', '<div>¥</div><div>300</div>'], ['送料', '送料込み(出品者負担)'], ['支払い金額', '¥2,700'], ['購入日時', '2026年12月5日 08:00'], ['受取日時', '2026年12月8日 19:40']] }),
     '/transaction/m20000000002': detail({ id: 'm20000000002', title: 'キャンセルされた皿', status: 'この取引はキャンセルされました',
       rows: [['商品代金', '¥700'], ['購入日時', '2026年11月30日 12:00']] }),
     '/transaction/m20000000003': detail({ id: 'm20000000003', title: 'ゲームソフト', status: '取引が完了しました',
@@ -184,7 +184,7 @@ test('collects every purchased line across tabs, infinite scroll, load-more and 
     { purchased: '2026-12-28', currency: 'JPY', order_id: 'm10000000002', status: 'awaiting shipment',
       reference: 'm10000000002', title: '文庫本 3冊セット', quantity: 1, total: '900', paid: '900' },
     { purchased: '2026-12-05', currency: 'JPY', order_id: 'm20000000001', status: 'completed', delivered: '2026-12-08', seller: 'たなか商店',
-      reference: 'm20000000001', title: 'レインジャケット M', quantity: 1, total: '3000', paid: '2700', discount: '300' },
+      reference: 'm20000000001', title: 'レインジャケット M', quantity: 1, total: '3000', paid: '2700', shipping: '0', discount: '300' },
     { purchased: '2026-06-14', currency: 'JPY', order_id: 'm20000000003', status: 'completed', seller: 'たなか商店',
       reference: 'm20000000003', title: 'ゲームソフト', quantity: 1, total: '4200' },
     { purchased: '2026-01-10', currency: 'JPY', order_id: 'm20000000004', status: 'completed', seller: 'たなか商店',
@@ -222,6 +222,22 @@ test('rejects a start page other than the purchase history', async () => {
   const pages = site();
   pages['/mypage/listings'] = listPage();
   await assert.rejects(harvest(pages, { start: 'https://jp.mercari.com/mypage/listings' }), /purchase history/);
+});
+
+test('waits for transaction details that appear in stages after the page loads', async () => {
+  const pages = site();
+  const info = [['商品代金', '¥4,200'], ['購入日時', '2026年6月14日 09:00']];
+  const stage = shown => detail({ id: 'm20000000003', title: 'ゲームソフト', status: '取引が完了しました', rows: shown })
+    .replace(/^[\s\S]*?(<section>[\s\S]*<\/section>)[\s\S]*$/, '$1');
+  pages['/transaction/m20000000003'] = page('取引画面', `<div id="late"></div><script>
+    const show = html => { document.getElementById('late').innerHTML = html; };
+    setTimeout(() => show(${JSON.stringify(stage(info.slice(1)))}), 1200);
+    setTimeout(() => show(${JSON.stringify(stage(info))}), 1300);
+  </script>`);
+  const { lines } = await harvest(pages, { since: '2026-06-14' });
+  const line = lines.find(l => l.reference === 'm20000000003');
+  assert.equal(line.purchased, '2026-06-14');
+  assert.equal(line.total, '4200');
 });
 
 test('treats a transaction without a purchase date as a layout error', async () => {
