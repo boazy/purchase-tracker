@@ -7,6 +7,7 @@ mod mail;
 mod rates;
 mod rpc;
 mod schedule;
+mod skills;
 mod sync;
 mod taxonomy;
 
@@ -36,6 +37,9 @@ enum Command {
     Sync(sync::Sync),
     /// Manage daily sync via launchd or systemd
     Schedule(schedule::Schedule),
+    /// Install skills that teach coding agents to use this tool
+    #[command(subcommand)]
+    Skills(skills::Skills),
     /// Analyze a bounded search result with the configured LLM
     Ask {
         question: String,
@@ -115,6 +119,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Schedule(args) => return schedule::run(args),
+        Command::Skills(action) => return skills::run(action),
         Command::Mail(MailAction::Probe { account }) => return mail::probe(&account),
         _ => {}
     }
@@ -131,7 +136,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Account(action) => sync::accounts(&db, &dir, action)?,
         Command::Sync(args) => sync::run(&mut db, &cfg, &dir, args)?,
-        Command::Schedule(_) => unreachable!(),
+        Command::Schedule(_) | Command::Skills(_) => unreachable!(),
         Command::Ask {
             question,
             search,

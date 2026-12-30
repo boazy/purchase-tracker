@@ -32,6 +32,7 @@ You need:
 Some features need more:
 
 - Gmail scanning uses the `gog` command, signed in to your Google account.
+- `skills install` needs Node.js 22.20 or later, and Git.
 - Model features use [OMP](https://github.com/can1357/oh-my-pi) by default, or Pi or OpenCode.
 
 ```bash
@@ -169,7 +170,13 @@ Text sent to a model is redacted first, using the settings above. Redaction matc
 
 ## Use with an agent
 
-The repository includes skills for coding agents in `.agents/skills`:
+Install the skills for your coding agents:
+
+```bash
+purchases skills install
+```
+
+This runs the [`skills`](https://github.com/vercel-labs/skills) command through `npx`. It downloads the latest skills from this repository, asks which agents to install them for, and replaces any installed skills with the same names. Add `--yes` to skip the questions. Run it again to update.
 
 | Skill | Purpose |
 |---|---|
@@ -177,14 +184,7 @@ The repository includes skills for coding agents in `.agents/skills`:
 | `review-purchases` | Check Gmail receipts against the ledger before importing them |
 | `reclassify` | Change the category hierarchy and move existing items |
 
-Agents that read `.agents/skills` find them inside this checkout. To search your purchases from any directory, link the skill into your agent's own skills directory:
-
-```bash
-mkdir -p ~/.agents/skills
-ln -s "$PWD/.agents/skills/purchases-search" ~/.agents/skills/
-```
-
-The search skill uses `jq`. Search results the agent reads go to the agent's own model provider, and the redaction settings above do not apply to them.
+The search skill uses `jq` and Python 3. Search results the agent reads go to the agent's own model provider, and the redaction settings above do not apply to them.
 
 ## Development
 
