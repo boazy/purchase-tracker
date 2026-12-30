@@ -1,5 +1,7 @@
 use crate::{
-    browser::{self, Access, Event, OrderKey, SavedOrder, Store, StoreAccount},
+    browser::{
+        self, Access, Event, ListKey, OrderKey, SavedLists, SavedOrder, Store, StoreAccount,
+    },
     config::Config,
     cookies::{self, Browser},
     ledger, mail,
@@ -10,6 +12,7 @@ use eyre::{Result, WrapErr, ensure, eyre};
 use jiff::{ZonedDateTime, civil::Date};
 use rusqlite::{Connection, params};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     str::FromStr,
@@ -98,7 +101,8 @@ fn lock(db: &Connection, dir: &Path) -> Result<fs::File> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS stores(source TEXT PRIMARY KEY,store TEXT NOT NULL,account TEXT NOT NULL,last_scan TEXT,history TEXT);
         DROP TABLE IF EXISTS browser_profiles;
         CREATE TABLE IF NOT EXISTS mail_accounts(account TEXT PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS sync_orders(source TEXT NOT NULL,key TEXT NOT NULL,scope TEXT NOT NULL,purchased TEXT,lines TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(source,key));")?;
+        CREATE TABLE IF NOT EXISTS sync_orders(source TEXT NOT NULL,key TEXT NOT NULL,scope TEXT NOT NULL,purchased TEXT,lines TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(source,key));
+        CREATE TABLE IF NOT EXISTS sync_lists(source TEXT NOT NULL,key TEXT NOT NULL,scope TEXT NOT NULL,list TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(source,key));")?;
     Ok(file)
 }
 
@@ -144,8 +148,9 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
             };
             let access = copied.as_deref().map_or(Access::SignIn, Access::Cookies);
             browser::run(dir, &store, &profile, access, |_| Ok(()))?;
-            // The new session may belong to a different customer.
-            db.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
+            // The new session may belong to a different customer, so the next sync lists the orders
+            // again. Saved orders stay, because a sync uses only those it finds in that list.
+            db.execute("DELETE FROM sync_lists WHERE source=?", [source.as_str()])?;
             db.execute(
                 "INSERT OR REPLACE INTO stores(source,store,account) VALUES(?,?,?)",
                 params![source.as_str(), target.store, target.account.0],
@@ -158,7 +163,7 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
                 fs::remove_dir_all(profile)?;
             }
             db.execute("DELETE FROM stores WHERE source=?", [source.as_str()])?;
-            db.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
+            forget_saved(db, &source)?;
         }
         Accounts::List => {
             let mut stmt=db.prepare("SELECT source,coalesce(last_scan,'never')||coalesce((SELECT ' (interrupted, '||count(*)||iif(count(*)=1,' order',' orders')||' saved)' FROM sync_orders o WHERE o.source=stores.source HAVING count(*)>0),'') FROM stores UNION ALL SELECT 'gmail:'||account,'review only' FROM mail_accounts ORDER BY 1")?;
@@ -193,12 +198,25 @@ fn window(cutoff: Option<Date>, last: Option<Date>) -> Result<Option<Date>> {
     ))
 }
 
-/// Forgets orders an interrupted sync read for another period, or that may have changed since.
-fn expire_orders(db: &Connection, source: &StoreAccount, scope: &str) -> Result<()> {
-    // A regular sync revisits orders of the last 30 days because they still change. For the same
-    // reason, saved orders that were that recent are read again after a day.
+/// Forgets everything an interrupted sync saved.
+fn forget_saved(db: &Connection, source: &StoreAccount) -> Result<()> {
+    db.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
+    db.execute("DELETE FROM sync_lists WHERE source=?", [source.as_str()])?;
+    Ok(())
+}
+
+/// Forgets what an interrupted sync saved if it no longer holds for the period `scope`.
+fn expire_saved(db: &Connection, source: &StoreAccount, scope: &str) -> Result<()> {
     db.execute(
-        "DELETE FROM sync_orders WHERE source=?1 AND (scope<>?2 OR (read_at<unixepoch()-86400
+        "DELETE FROM sync_lists WHERE source=? AND (scope<>? OR read_at<unixepoch()-86400)",
+        params![source.as_str(), scope],
+    )?;
+    // A regular sync revisits orders of the last 30 days because they still change. For the same
+    // reason, saved orders that were that recent are read again after a day. Other orders stay valid
+    // when the period changes, which signing in again does. Only an order without items is read
+    // again then, because its items may have been too old for the earlier period.
+    db.execute(
+        "DELETE FROM sync_orders WHERE source=?1 AND ((scope<>?2 AND lines='[]') OR (read_at<unixepoch()-86400
            AND (purchased IS NULL OR purchased>=date(read_at,'unixepoch','-30 days'))))",
         params![source.as_str(), scope],
     )?;
@@ -216,6 +234,17 @@ fn saved_orders(db: &Connection, source: &StoreAccount) -> Result<Vec<SavedOrder
         });
     }
     Ok(saved)
+}
+
+fn saved_lists(db: &Connection, source: &StoreAccount) -> Result<SavedLists> {
+    let mut stmt = db.prepare("SELECT key,list FROM sync_lists WHERE source=?")?;
+    let mut rows = stmt.query([source.as_str()])?;
+    let mut lists = SavedLists::new();
+    while let Some(row) = rows.next()? {
+        let list = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        lists.insert(ListKey::new(row.get(0)?), list);
+    }
+    Ok(lists)
 }
 
 struct Synced {
@@ -249,12 +278,16 @@ fn store_sync(
     };
     let since = window(cfg.cutoff(false, today)?, last)?;
     let scope = format!("{policy} after {last:?}");
-    expire_orders(db, &source, &scope)?;
+    expire_saved(db, &source, &scope)?;
     let saved = saved_orders(db, &source)?;
+    let lists = saved_lists(db, &source)?;
+    // Orders the store listed for the account that is signed in now.
+    let mut listed = HashSet::new();
     let mut latest = Status::default();
     let access = Access::Sync {
         since,
         saved: &saved,
+        lists: &lists,
     };
     let read = browser::run(dir, &store, &profile, access, |event| {
         match event {
@@ -276,6 +309,16 @@ fn store_sync(
                     date.map(|date| date.to_string()),
                     serde_json::to_string(&lines)?
                 ])?;
+                listed.insert(key);
+            }
+            Event::Resumed { key } => {
+                listed.insert(key);
+            }
+            Event::List { key, value } => {
+                db.execute(
+                    "INSERT OR REPLACE INTO sync_lists VALUES(?,?,?,?,unixepoch())",
+                    params![source.as_str(), key.as_str(), scope, value.to_string()],
+                )?;
             }
             Event::Failure { .. } => unreachable!("reported by browser::run"),
         }
@@ -288,9 +331,8 @@ fn store_sync(
             .is_some_and(|failure| failure.sign_in);
         return Err(match (kept, sign_in) {
             (0, _) => error,
-            // Signing in drops saved orders, because it may be as a different customer.
             (_, true) => eyre!(
-                "{error}. The next sync then starts over; {} read so far will be read again",
+                "{error}. {} saved; after signing in, sync again to continue from there",
                 orders(kept)
             ),
             (_, false) => eyre!(
@@ -303,6 +345,9 @@ fn store_sync(
     row.step("updating the ledger");
     let mut lines = Vec::new();
     for order in saved_orders(db, &source)? {
+        if !listed.contains(&order.key) {
+            continue;
+        }
         for line in &order.lines {
             lines.push(line.purchase(&source)?);
         }
@@ -314,7 +359,7 @@ fn store_sync(
         "UPDATE stores SET last_scan=?,history=? WHERE source=?",
         params![today.to_string(), policy, source.as_str()],
     )?;
-    tx.execute("DELETE FROM sync_orders WHERE source=?", [source.as_str()])?;
+    forget_saved(&tx, &source)?;
     tx.commit()?;
     Ok(Synced {
         read: latest.done,
@@ -471,22 +516,48 @@ mod tests {
             ("settled, read long ago", "a", Some("-90 days"), "-9 days"),
             ("undated, read long ago", "a", None, "-2 days"),
             ("other period", "b", Some("-90 days"), "-1 hours"),
+            ("other period, no items", "b", Some("-90 days"), "-1 hours"),
         ] {
+            let lines = if key.ends_with("no items") {
+                "[]"
+            } else {
+                "[{}]"
+            };
             db.execute(
-                "INSERT INTO sync_orders VALUES(?,?,?,date('now',?),'[]',unixepoch('now',?))",
-                params![source.as_str(), key, scope, purchased, read],
+                "INSERT INTO sync_orders VALUES(?,?,?,date('now',?),?,unixepoch('now',?))",
+                params![source.as_str(), key, scope, purchased, lines, read],
             )
             .unwrap();
         }
-        expire_orders(&db, &account("other"), "a").unwrap();
-        assert_eq!(saved_orders(&db, &source).unwrap().len(), 5);
-        expire_orders(&db, &source, "a").unwrap();
+        for (key, scope, read) in [
+            ("year-2024", "a", "-1 hours"),
+            ("year-2023", "a", "-2 days"),
+            ("year-2022", "b", "-1 hours"),
+        ] {
+            db.execute(
+                "INSERT INTO sync_lists VALUES(?,?,?,'[]',unixepoch('now',?))",
+                params![source.as_str(), key, scope, read],
+            )
+            .unwrap();
+        }
+        expire_saved(&db, &account("other"), "a").unwrap();
+        assert_eq!(saved_orders(&db, &source).unwrap().len(), 6);
+        expire_saved(&db, &source, "a").unwrap();
+        let lists = saved_lists(&db, &source).unwrap();
+        assert!(lists.keys().map(ListKey::as_str).eq(["year-2024"]));
         let kept: Vec<_> = saved_orders(&db, &source)
             .unwrap()
             .into_iter()
             .map(|order| order.key.as_str().to_owned())
             .collect();
-        assert_eq!(kept, ["recent, read today", "settled, read long ago"]);
+        assert_eq!(
+            kept,
+            [
+                "recent, read today",
+                "settled, read long ago",
+                "other period"
+            ]
+        );
     }
     #[test]
     fn overlap_never_widens_history() {

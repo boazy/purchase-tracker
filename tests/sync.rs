@@ -76,6 +76,10 @@ fn status(done: usize, resumed: usize) -> String {
     )
 }
 
+fn resumed(key: &str) -> String {
+    format!(r#"{{"type":"resumed","key":"{key}"}}"#)
+}
+
 #[test]
 fn an_interrupted_sync_keeps_its_orders_and_continues() {
     let app = App::new();
@@ -88,14 +92,14 @@ fn an_interrupted_sync_keeps_its_orders_and_continues() {
         stderr.contains("1 order saved; sync again to continue"),
         "{stderr}"
     );
-    assert_eq!(app.stdin(), "[]");
+    assert_eq!(app.stdin(), r#"{"lists":{},"saved":[]}"#);
     // Receipts are matched against complete syncs only.
     assert!(app.ok(&["search"]).is_empty());
     assert!(app.ok(&["account", "list"]).contains("1 order saved"));
 
-    app.events(&[status(1, 1), order("b", "200"), status(2, 1)]);
+    app.events(&[resumed("a"), status(1, 1), order("b", "200"), status(2, 1)]);
     let result = app.ok(&["sync", "rakuten"]);
-    assert_eq!(app.stdin(), r##"[["a",["a#1"]]]"##);
+    assert_eq!(app.stdin(), r##"{"lists":{},"saved":[["a",["a#1"]]]}"##);
     assert_eq!(result, "rakuten: 2 orders read · 2 items new or changed\n");
     assert_eq!(app.ok(&["search"]).lines().count(), 2);
     assert!(!app.ok(&["account", "list"]).contains("saved"));
@@ -103,31 +107,56 @@ fn an_interrupted_sync_keeps_its_orders_and_continues() {
     // A finished sync starts over, so that changed orders are noticed.
     app.events(&[status(0, 0), order("a", "150"), status(1, 0)]);
     app.ok(&["sync", "rakuten"]);
-    assert_eq!(app.stdin(), "[]");
+    assert_eq!(app.stdin(), r#"{"lists":{},"saved":[]}"#);
 }
 
 #[test]
-fn unusable_orders_are_not_kept_and_signing_in_again_starts_over() {
+fn signing_in_again_keeps_orders_only_for_the_same_customer() {
     let app = App::new();
     app.login("rakuten");
-    app.events(&[order("a", "100"), order("b", "not a number")]);
+    let list = r#"{"type":"list","key":"year-2020","value":[1]}"#.to_owned();
+    app.events(&[list, order("a", "100"), order("b", "not a number")]);
     let failed = app.run(&["sync", "rakuten"], "0");
     assert!(String::from_utf8_lossy(&failed.stderr).contains("1 order saved"));
-    // An expired session needs a new sign-in, so it must not promise to continue.
     for exit in ["10", "14"] {
         app.events(&[status(1, 1)]);
         let expired = app.run(&["sync", "rakuten"], exit);
         let stderr = String::from_utf8_lossy(&expired.stderr);
         assert!(
-            stderr.contains("The next sync then starts over"),
+            stderr.contains("1 order saved; after signing in, sync again to continue"),
             "{stderr}"
         );
-        assert!(!stderr.contains("continue from there"), "{stderr}");
+        assert_eq!(
+            app.stdin(),
+            r##"{"lists":{"year-2020":[1]},"saved":[["a",["a#1"]]]}"##
+        );
     }
+    // The list has to come from the new session, which decides whose orders these are.
     app.login("rakuten");
     app.events(&[status(0, 0)]);
     app.ok(&["sync", "rakuten"]);
-    assert_eq!(app.stdin(), "[]");
+    assert_eq!(app.stdin(), r##"{"lists":{},"saved":[["a",["a#1"]]]}"##);
+    // Another customer's list does not contain the saved order, so it is dropped.
+    assert!(app.ok(&["search"]).is_empty());
+    assert!(!app.ok(&["account", "list"]).contains("saved"));
+
+    // The same customer's list does, so the sync continues, whether or not an earlier one finished.
+    for finished in [false, true] {
+        let app = App::new();
+        app.login("rakuten");
+        if finished {
+            app.events(&[status(0, 0)]);
+            app.ok(&["sync", "rakuten"]);
+        }
+        let list = r#"{"type":"list","key":"year-2020","value":[1]}"#.to_owned();
+        app.events(&[list, order("a", "100")]);
+        app.run(&["sync", "rakuten"], "10");
+        app.login("rakuten");
+        app.events(&[resumed("a"), status(1, 1)]);
+        app.ok(&["sync", "rakuten"]);
+        assert_eq!(app.stdin(), r##"{"lists":{},"saved":[["a",["a#1"]]]}"##);
+        assert_eq!(app.ok(&["search"]).lines().count(), 1);
+    }
 }
 
 #[test]

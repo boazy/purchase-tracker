@@ -4,6 +4,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -192,7 +193,7 @@ pub fn runtime(dir: &Path) -> Result<PathBuf> {
 }
 
 /// Identifies an order in a store's list, before its details are read.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OrderKey(String);
 impl OrderKey {
@@ -203,6 +204,22 @@ impl OrderKey {
         &self.0
     }
 }
+
+/// Identifies a part of a store's order list, such as one year.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ListKey(String);
+impl ListKey {
+    pub fn new(key: String) -> Self {
+        Self(key)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Parts of the order list an interrupted sync finished, in the store adapter's own format.
+pub type SavedLists = BTreeMap<ListKey, serde_json::Value>;
 
 /// A purchase line as the store adapter reported it.
 #[derive(Debug, Serialize, Deserialize)]
@@ -235,6 +252,15 @@ pub enum Event {
         date: Option<Date>,
         lines: Vec<RawLine>,
     },
+    /// A saved order that is also in the list of the account being read.
+    Resumed {
+        key: OrderKey,
+    },
+    /// A finished part of the order list.
+    List {
+        key: ListKey,
+        value: serde_json::Value,
+    },
     /// The cause of a failure, sent last. `run` reports it and never passes it on.
     Failure {
         detail: String,
@@ -260,6 +286,7 @@ pub enum Access<'a> {
     Sync {
         since: Option<Date>,
         saved: &'a [SavedOrder],
+        lists: &'a SavedLists,
     },
     /// Open Chrome for the user to sign in, then save the session.
     SignIn,
@@ -277,7 +304,11 @@ pub fn run(
     let cwd = runtime(dir)?;
     let copied = matches!(access, Access::Cookies(_));
     let (since, login, input) = match access {
-        Access::Sync { since, saved } => {
+        Access::Sync {
+            since,
+            saved,
+            lists,
+        } => {
             let orders: Vec<_> = saved
                 .iter()
                 .map(|order| {
@@ -286,7 +317,8 @@ pub fn run(
                     (&order.key, references)
                 })
                 .collect();
-            (since, false, Some(serde_json::to_string(&orders)?))
+            let input = json!({"saved": orders, "lists": lists});
+            (since, false, Some(input.to_string()))
         }
         Access::SignIn => (None, true, None),
         Access::Cookies(text) => (None, true, Some(text.to_owned())),
@@ -295,7 +327,7 @@ pub fn run(
     let options = json!({"login":login,"cookies":copied,"profile":profile,"browser":dir.join("sign-in-browser"),"start":store.start.as_str(),"hosts":store.hosts,"since":since});
     // Only trusted bundled code is evaluated. Never interpolate URLs or account input.
     let code = format!(
-        "{}\n{}\n{}\nconst options=JSON.parse(process.argv[1]);\nif(options.cookies) options.cookies=fs.readFileSync(0,'utf8');\nelse if(!options.login) options.saved=JSON.parse(fs.readFileSync(0,'utf8'));\nsession(options,{},orderLink).catch(failSession);",
+        "{}\n{}\n{}\nconst options=JSON.parse(process.argv[1]);\nif(options.cookies) options.cookies=fs.readFileSync(0,'utf8');\nelse if(!options.login) Object.assign(options,JSON.parse(fs.readFileSync(0,'utf8')));\nsession(options,{},orderLink).catch(failSession);",
         include_str!("browser.cjs"),
         include_str!("links.js"),
         store.script,

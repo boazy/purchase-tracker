@@ -275,6 +275,15 @@ async function amazon({ page, start, visit, emit, since, progress }) {
   const orders = new Map();
   const visited = new Set();
   for (const filter of filters) {
+    // New orders appear only in the latest year, so the lists of earlier years can be reused.
+    const reusable = filter.ordered && filter !== filters[0];
+    const earlier = reusable && progress.savedList(filter.value);
+    if (earlier) {
+      for (const order of earlier) if (!(since && order.date < since) && !orders.has(order.id)) orders.set(order.id, order);
+      progress.list({ found: orders.size, date: earlier.at(-1)?.date });
+      continue;
+    }
+    const listed = [];
     const url = new URL(listBase.pathname, origin);
     url.searchParams.set(first.filter.name, filter.value);
     let next = url.href;
@@ -295,17 +304,19 @@ async function amazon({ page, start, visit, emit, since, progress }) {
           continue;
         }
         reached = date;
-        if (orders.has(id)) continue;
         const href = card.details && absolute(card.details);
         const fallback = id.startsWith('D')
           ? `/gp/digital/your-account/order-summary.html?orderID=${id}`
           : `/your-orders/order-details?orderID=${id}`;
-        orders.set(id, { id, date, details: href || new URL(fallback, origin).href, statuses: card.statuses, asins: card.asins });
+        const order = { id, date, details: href || new URL(fallback, origin).href, statuses: card.statuses, asins: card.asins };
+        listed.push(order);
+        if (!orders.has(id)) orders.set(id, order);
       }
       progress.list({ found: orders.size, date: reached });
       next = !reachedCutoff && list.next ? absolute(list.next) : null;
       if (list.next && !next && !reachedCutoff) throw new Error(`amazon: off-site pagination link ${list.next}`);
     }
+    if (reusable) progress.saveList(filter.value, listed);
   }
 
   const TAX = /tax|税|mwst|ust\b|steuer|tva|iva|vat|gst|hst|pst|qst|btw|moms|kdv|ضريبة/i;

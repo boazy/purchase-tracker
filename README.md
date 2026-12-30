@@ -70,7 +70,7 @@ A `~` before the percentage means the store does not say how many orders there a
 
 Amazon asks for the password again when Chrome runs without a window, so Amazon syncs open a minimized Chrome window. Leave it open until the sync ends.
 
-You can stop a sync at any time with Ctrl-C. Orders already read are saved, and the next sync continues from there. They appear in searches once the sync of that store completes. If the store's login expires partway, sign in with `purchases account login` again. That sync then starts over, because you may have signed in as a different customer.
+You can stop a sync at any time with Ctrl-C. Orders already read are saved, and the next sync continues from there. They appear in searches once the sync of that store completes. If the store's login expires partway, sign in with `purchases account login` again and sync to continue. If you sign in as a different customer, orders saved for the previous one are dropped.
 
 ### Store names
 

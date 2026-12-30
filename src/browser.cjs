@@ -109,7 +109,7 @@ async function signInBrowser(dir) {
 
 // Tells the caller what has been read, one JSON object per line. An order is sent only once it is
 // complete, so the caller can keep it and list it in `saved` when an interrupted sync continues.
-function tracker(saved, write) {
+function tracker(saved, write, lists = {}) {
   const known = new Map(saved);
   const state = {done:0,resumed:0,found:0,total:null,oldest:null,date:null};
   let order = null;
@@ -124,9 +124,14 @@ function tracker(saved, write) {
     references: [...known.values()].flat(),
     // Reports a listing: orders `found` so far, the exact `total` once known, the `oldest` possible date.
     list: update,
+    // A part of the order list that an earlier attempt finished, or undefined.
+    savedList: key => lists[key],
+    saveList(key, value) { write({type:'list',key,value}); },
     // Starts an order, or returns false when an earlier attempt already read it.
     begin(key, date) {
       if (known.has(key)) {
+        // Confirms that the saved order belongs to the account being read.
+        write({type:'resumed',key});
         update({done:state.done+1,resumed:state.resumed+1,date});
         return false;
       }
@@ -176,7 +181,7 @@ function moveKeys(from, to, origins) {
 }
 
 async function session(options, adapter, orderLink) {
-  const {login, profile, start, hosts, since, cookies: copied, saved: earlier = []} = options;
+  const {login, profile, start, hosts, since, cookies: copied, saved: earlier = [], lists} = options;
   const state = path.join(profile, 'session.json');
   fs.mkdirSync(profile, {recursive:true,mode:0o700});
   // Copied cookies are checked headlessly, the same way a later sync will use them.
@@ -235,7 +240,7 @@ async function session(options, adapter, orderLink) {
       return snapshot;
     };
     if (!interactive) await visit(start);
-    const progress = tracker(earlier, event => process.stdout.write(JSON.stringify(event)+'\n'));
+    const progress = tracker(earlier, event => process.stdout.write(JSON.stringify(event)+'\n'), lists);
     const seen = new Set(progress.references);
     const emit = async (line, url) => {
       if (url) line.order_url = orderLink(url, hosts);

@@ -75,9 +75,9 @@ const detailsPage = ({ id, date, shipments, summary }) => `
   </div></div></div>
 </div></body></html>`;
 
-async function run({ start, pages, since = null, saved, changes = {} }) {
+async function run({ start, pages, since = null, saved, lists, changes = {} }) {
   const visited = [];
-  const record = recorder(saved);
+  const record = recorder(saved, lists);
   const emitted = [];
   const show = async (url) => {
     const html = pages[url];
@@ -109,7 +109,7 @@ async function run({ start, pages, since = null, saved, changes = {} }) {
       emitted.push(line);
     },
   });
-  return { visited, emitted, orders: record.orders(), status: record.finished() };
+  return { visited, emitted, orders: record.orders(), lists: record.lists(), status: record.finished() };
 }
 
 const JP = 'https://www.amazon.co.jp';
@@ -291,6 +291,26 @@ test('Amazon.co.za: rand amounts', async () => {
   assert.deepEqual(emitted, [
     { reference: '404-1234567-1234567:B0ZA000001', title: 'Hiking Backpack', purchased: '2025-02-14', currency: 'ZAR', total: '1299.00', quantity: 1, order_id: '404-1234567-1234567', status: 'delivered', delivered: '2025-02-18', shipping: '50.00' },
   ]);
+});
+
+test('reuses the finished lists of earlier years but always lists the latest one', async () => {
+  const start = `${JP}/your-orders/orders`;
+  const years = [2024, 2023, 2022];
+  const id = (year) => `249-0000000-000${year}`;
+  const pages = { [start]: listPage({ years, archived: true }), [`${start}?timeFilter=archived`]: listPage({ years, archived: true }) };
+  for (const year of years) {
+    const details = `/your-orders/order-details?orderID=${id(year)}`;
+    pages[`${start}?timeFilter=year-${year}`] = listPage({ years, archived: true, cards: [card({ id: id(year), placed: `${year}年6月1日`, total: '￥100', details })] });
+    pages[JP + details] = detailsPage({ id: id(year), date: `${year}年6月1日`, shipments: [{ status: '', items: [{ asin: 'B0GGGGGGG1', title: 'A', price: '￥100' }] }], summary: [] });
+  }
+  const all = await run({ start, pages });
+  assert.deepEqual(Object.keys(all.lists), ['year-2023', 'year-2022']);
+  const again = await run({ start, pages, lists: all.lists });
+  assert.deepEqual(again.emitted, all.emitted);
+  assert.deepEqual(again.visited.filter((url) => /timeFilter/.test(url)), [`${start}?timeFilter=year-2024`, `${start}?timeFilter=archived`]);
+  // The cutoff may have moved since the list was saved.
+  const later = await run({ start, pages, lists: all.lists, since: '2022-07-01' });
+  assert.deepEqual(later.emitted.map((line) => line.order_id), [id(2024), id(2023)]);
 });
 
 test('recognizes a signed-in order list', async () => {

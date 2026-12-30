@@ -298,8 +298,9 @@ test('a headless sync restores local session state, blocks login redirects and l
     },orderLink);
   } finally { write.mock.restore(); }
   const events=written.filter(text=>text.startsWith('{"type"')).map(text=>JSON.parse(text));
-  assert.deepEqual(events.map(event=>[event.type,event.done]),[['status',1],['order',undefined],['status',2]]);
-  assert.deepEqual(events[1],{type:'order',key:'new',date:'2026-02-01',lines:[{reference:'new#1',purchased:'2026-02-01',order_url:start+'?orderID=1'}]});
+  assert.deepEqual(events.map(event=>[event.type,event.done]),[['resumed',undefined],['status',1],['order',undefined],['status',2]]);
+  assert.equal(events[0].key,'old');
+  assert.deepEqual(events[2],{type:'order',key:'new',date:'2026-02-01',lines:[{reference:'new#1',purchased:'2026-02-01',order_url:start+'?orderID=1'}]});
   signedIn=false;
   await assert.rejects(session(options,adapter),/authentication required/);
   await assert.rejects(session({...options,login:true,cookies:copied},adapter),/authentication required/);
