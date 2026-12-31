@@ -320,6 +320,43 @@ fn fetch(
     Ok(page)
 }
 
+/// Looks up the `From` header of one message.
+pub fn sender(account: &str, message: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Headers {
+        from: String,
+    }
+    #[derive(Deserialize)]
+    struct Reply {
+        headers: Headers,
+    }
+    let output = Command::new("gog")
+        .args([
+            "gmail",
+            "get",
+            message,
+            "--account",
+            account,
+            "--format",
+            "metadata",
+            "--headers",
+            "From",
+            "--json",
+            "--no-input",
+        ])
+        .output()
+        .wrap_err("running gog")?;
+    ensure!(
+        output.status.success(),
+        "gog could not read message {message} ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let reply: Reply = serde_json::from_slice(&output.stdout)
+        .wrap_err_with(|| format!("gog returned no sender for message {message}"))?;
+    Ok(reply.headers.from)
+}
+
 pub fn probe(account: &str) -> Result<()> {
     let today = jiff::ZonedDateTime::now().date();
     let batch = fetch(
@@ -578,8 +615,8 @@ fn read_message(
                 .map(|id| id.0.as_str())
                 .filter(|s| !s.is_empty());
             db.execute(
-                "INSERT INTO mail_review(account,message,lines,thread_id,held) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
-                params![account, message.id.0, serde_json::to_string(&lines)?, thread, hold],
+                "INSERT INTO mail_review(account,message,lines,thread_id,held,sender) VALUES(?,?,?,?,?,nullif(?,'')) ON CONFLICT DO NOTHING",
+                params![account, message.id.0, serde_json::to_string(&lines)?, thread, hold, message.from],
             )?;
             db.execute(
                 "DELETE FROM mail_failures WHERE account=? AND message=?",
@@ -738,8 +775,8 @@ mod tests {
     }
     #[test]
     fn one_unreadable_reply_does_not_block_other_mail_and_is_retried() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,held INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,message));").unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        ledger::init(&mut db).unwrap();
         let cfg = Config::default();
         let inbox = r#"{"messages":[
             {"id":"bad","subject":"Broken","date":"2026-12-28 09:00"},
@@ -856,8 +893,8 @@ mod tests {
     }
     #[test]
     fn scanning_older_mail_continues_past_the_limit_without_moving_the_regular_scan() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,held INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,message));").unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        ledger::init(&mut db).unwrap();
         let run = |cfg: &Config, filters: &Filters, limit: usize| {
             let mut queries = Vec::new();
             let mut asked = 0;
@@ -913,8 +950,8 @@ mod tests {
     }
     #[test]
     fn unreadable_mail_does_not_keep_later_scans_from_older_mail() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mail_review(account TEXT NOT NULL,message TEXT NOT NULL,lines TEXT NOT NULL,thread_id TEXT,held INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,message));").unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        ledger::init(&mut db).unwrap();
         let cfg = Config::default();
         let run = |broken: &str| {
             let mut asked = Vec::new();

@@ -30,13 +30,13 @@ struct Line {
 
 /// Normalized order number. Only long, varied numbers identify an order across sources;
 /// short merchant-local ones such as `#1001` repeat across shops.
-struct OrderKey {
-    key: String,
+pub(super) struct OrderKey {
+    pub(super) key: String,
     strong: bool,
 }
 
 impl OrderKey {
-    fn new(order: &str) -> Option<Self> {
+    pub(super) fn new(order: &str) -> Option<Self> {
         let key: String = order
             .nfkc()
             .filter(|c| c.is_alphanumeric())
@@ -167,13 +167,13 @@ enum Tier {
 }
 
 /// Title reduced to letters and digits, with its sorted distinct character bigrams.
-struct Title {
+pub(super) struct Title {
     compact: String,
     grams: Vec<(char, char)>,
 }
 
 impl Title {
-    fn new(title: &str) -> Self {
+    pub(super) fn new(title: &str) -> Self {
         let compact: String = normalize(title)
             .chars()
             .filter(|c| c.is_alphanumeric())
@@ -194,7 +194,7 @@ impl Title {
 
     /// Equal, or the shorter title's bigrams mostly occur in the longer one, which accepts
     /// truncated or lightly reworded receipt titles but rejects short generic ones.
-    fn similar(&self, other: &Self) -> bool {
+    pub(super) fn similar(&self, other: &Self) -> bool {
         if self.compact == other.compact {
             return !self.compact.is_empty();
         }
@@ -290,7 +290,12 @@ pub(super) fn run(tx: &Transaction, seeds: &[ItemId]) -> Result<usize> {
                 // Lines that competed for either side may become unambiguous after this merge.
                 let mut rivals = line.candidates(tx)?;
                 rivals.extend(other.candidates(tx)?);
-                merge(tx, &line, &other)?;
+                let (keep, drop) = if line.id < other.id {
+                    (&line, &other)
+                } else {
+                    (&other, &line)
+                };
+                merge(tx, keep.id, drop.id, keep.mail)?;
                 merged += 1;
                 pending.swap_remove(index);
                 for (_, rival) in rivals {
@@ -348,13 +353,18 @@ impl Details {
     }
 }
 
-/// Keeps the older item with its title, original price and quantity. The store supplies the order
-/// date and order details; the better classification and existing enrichment survive.
-fn merge(tx: &Transaction, a: &Line, b: &Line) -> Result<()> {
-    let (keep, drop) = if a.id.0 < b.id.0 { (a, b) } else { (b, a) };
-    let kept = Details::load(tx, keep.id)?;
-    let dropped = Details::load(tx, drop.id)?;
-    let (store, mail) = if keep.mail {
+/// Joins `drop` into `keep`, which retains its title, original price and quantity. The order date
+/// and order details come from `keep`, or from `drop` if `prefer_dropped`; the better
+/// classification and existing enrichment survive.
+pub(super) fn merge(
+    tx: &Transaction,
+    keep: ItemId,
+    drop: ItemId,
+    prefer_dropped: bool,
+) -> Result<()> {
+    let kept = Details::load(tx, keep)?;
+    let dropped = Details::load(tx, drop)?;
+    let (first, second) = if prefer_dropped {
         (&dropped, &kept)
     } else {
         (&kept, &dropped)
@@ -369,14 +379,14 @@ fn merge(tx: &Transaction, a: &Line, b: &Line) -> Result<()> {
     } else {
         &kept
     };
-    let pick = |f: fn(&Details) -> &Option<String>| f(store).as_ref().or(f(mail).as_ref());
+    let pick = |f: fn(&Details) -> &Option<String>| f(first).as_ref().or(f(second).as_ref());
     tx.prepare_cached("UPDATE evidence SET item=? WHERE item=?")?
-        .execute([keep.id.0, drop.id.0])?;
+        .execute([keep.0, drop.0])?;
     tx.prepare_cached("DELETE FROM items WHERE id=?")?
-        .execute([drop.id.0])?;
+        .execute([drop.0])?;
     tx.prepare_cached("UPDATE items SET purchased=?,order_id=?,seller=?,tax=?,shipping=?,discount=?,status=?,delivered=?,english=?,maker=?,model=?,category=?,classified_by=? WHERE id=?")?
         .execute(params![
-            store.purchased,
+            first.purchased,
             pick(|d| &d.order_id),
             pick(|d| &d.seller),
             pick(|d| &d.tax),
@@ -389,7 +399,7 @@ fn merge(tx: &Transaction, a: &Line, b: &Line) -> Result<()> {
             enriched.model,
             classified.category,
             classified.classified_by,
-            keep.id.0,
+            keep.0,
         ])?;
     Ok(())
 }

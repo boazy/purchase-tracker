@@ -426,6 +426,39 @@ fn scanned_mail_is_imported_unless_held_for_review() {
 }
 
 #[test]
+fn removed_purchases_never_come_back() {
+    let mut db = ledger();
+    let order = json!([
+        store("o1:0", json!({})),
+        store("o1:1", json!({"title":"Cable","total":"500"}))
+    ]);
+    import_store(&mut db, lines(order.clone()), None).unwrap();
+    review(&db, "me", "m1", json!([mail("me", "m1:0", json!({}))]));
+    db.execute("UPDATE mail_review SET held=0", []).unwrap();
+    assert_eq!(import_mail(&mut db, "me").unwrap().matched, 1);
+
+    let id = |title: &str| {
+        let row = rows(&db);
+        let row = row
+            .iter()
+            .find(|r| r["title"].as_str().unwrap().starts_with(title));
+        ItemId(row.unwrap()["id"].as_i64().unwrap())
+    };
+    let anker = id("Anker");
+    // All or nothing.
+    assert!(remove(&mut db, &[anker, ItemId(999)]).is_err());
+    assert_eq!(rows(&db).len(), 2);
+    remove(&mut db, &[anker]).unwrap();
+
+    // Neither the order page nor the receipt that was matched to it.
+    assert_eq!(import_store(&mut db, lines(order), None).unwrap(), 0);
+    assert!(pending(&db, "me").is_empty());
+    assert_eq!(import_mail(&mut db, "me").unwrap().added, 0);
+    assert_eq!(rows(&db).len(), 1);
+    assert!(search(&db, "PowerCore", 10).unwrap().is_empty());
+}
+
+#[test]
 fn pending_mail_is_scoped_to_the_account() {
     let mut db = ledger();
     let line = json!([{"source":"gmail","reference":"same:0","title":"Book","purchased":"2026-11-01","currency":"JPY","total":"1200","quantity":1}]);

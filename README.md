@@ -155,6 +155,20 @@ Purchases written to a file are not added by later scans, only by `import`. To w
 
 Several emails about one order count once if they state the same order number, item, price and quantity. Without an order number, or with a short one such as `#1001` that other shops may also use, they are kept as separate purchases. A receipt that states no purchase date gets the date the email arrived. If a message cannot be read, the scan reports why, continues with the rest and tries that message again in a later scan, after any new messages. `purchases mail add you@example.com` includes the account in `sync --all`.
 
+## Remove purchases
+
+```bash
+purchases remove 123 456      # by the ID that search shows
+purchases dedup --dry-run     # show purchases recorded twice
+purchases dedup               # remove them
+```
+
+`remove` cannot be undone. Later syncs and scans do not add the purchase again, although another email about the same order still can.
+
+`dedup` compares purchases with a similar title or the same price that are dated up to 7 days apart, and asks your model whether they are the same item from the same order at the same shop. It prints each one it removes and why. The purchase that is kept takes over the order lines and receipts of the other, so later syncs and scans do not add it back. Pairs found to be different are remembered and not compared again.
+
+Two lines that one store account or one email lists separately are never treated as duplicates, nor are purchases with different order numbers. Duplicates therefore come from emails, or from one store registered under two account labels.
+
 ## Names and categories
 
 ```bash
@@ -162,7 +176,7 @@ purchases enrich --limit 25
 purchases ask --search 電池 'Which batteries do I buy most often?'
 ```
 
-`enrich` adds an English name, maker, model and category to items that lack an English name. `ask` answers a question about up to 20 matching purchases.
+`enrich` adds an English name, maker, model and category to items that lack an English name. It handles 25 items unless you set `--limit`. If one fails, it reports why, continues, and tries that item again in a later run after the others. `ask` answers a question about up to 20 matching purchases.
 
 The default hierarchy has 755 specific categories, grouped under broader ones. `purchases categories` prints it. `purchases reclassify` changes it and moves existing items by rules, showing a preview unless you add `--apply`.
 
@@ -211,6 +225,7 @@ Some commands send data elsewhere:
 |---|---|
 | `enrich` | Product titles and category names, to your model provider |
 | `ask` | Your question and matching purchases, without seller, order number or links, to your model provider |
+| `dedup` | Titles, prices, dates and shops of possible duplicates, without order numbers, to your model provider |
 | `mail scan`, and `sync --all` after `mail add` | Subjects and the start of matching emails, to your model provider |
 | `report` | Currency codes and date ranges, to [Frankfurter](https://frankfurter.dev) |
 

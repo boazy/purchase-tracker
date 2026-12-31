@@ -1,6 +1,7 @@
 mod browser;
 mod config;
 mod cookies;
+mod dedup;
 mod enrich;
 mod ledger;
 mod mail;
@@ -21,6 +22,13 @@ use std::{fs, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ItemId(i64);
+
+impl std::str::FromStr for ItemId {
+    type Err = std::num::ParseIntError;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about = "Search and classify a local purchase ledger")]
@@ -66,6 +74,18 @@ enum Command {
     Search {
         #[arg(default_value = "")]
         term: String,
+    },
+    /// Delete purchases for good. Later syncs and scans do not add them again
+    Remove {
+        /// IDs as shown by search
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<ItemId>,
+    },
+    /// Find purchases recorded twice and remove the extra ones, as judged by the configured LLM
+    Dedup {
+        /// Show what would be removed without changing any purchases
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Convert active purchases using historical ECB rates via Frankfurter
     Report {
@@ -187,10 +207,22 @@ fn main() -> Result<()> {
             MailAction::Probe { .. } => unreachable!(),
         },
         Command::Import { file } => {
-            let lines = serde_json::from_reader(fs::File::open(file)?)?;
+            let lines: Vec<ledger::Purchase> = serde_json::from_reader(fs::File::open(file)?)?;
             let cutoff = cfg.cutoff(false, jiff::ZonedDateTime::now().date())?;
+            let removed = ledger::count_removed(&db, &lines)?;
             println!("{} lines imported", ledger::import(&mut db, lines, cutoff)?);
+            if removed > 0 {
+                println!("{removed} left out because you removed them before");
+            }
         }
+        Command::Remove { mut ids } => {
+            ids.sort_unstable();
+            ids.dedup();
+            for purchase in ledger::remove(&mut db, &ids)? {
+                println!("Removed {purchase}");
+            }
+        }
+        Command::Dedup { dry_run } => dedup::run(&mut db, &cfg, dry_run)?,
         Command::Search { term } => {
             for row in ledger::search(&db, &term, u32::MAX)? {
                 println!("{row}");

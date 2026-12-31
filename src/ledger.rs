@@ -13,11 +13,12 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
+pub mod duplicates;
 mod reconcile;
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Gmail lines of one account (`?1`) that are not in the ledger yet, and whether they are held
 /// for review. Each value is a purchase line whose source is scoped to the account.
@@ -25,6 +26,8 @@ pub const PENDING_SQL: &str = "SELECT json_set(j.value,'$.source','gmail:'||m.ac
     FROM mail_review m, json_each(m.lines) j
     WHERE m.account=?1 AND NOT EXISTS(SELECT 1 FROM evidence e
       WHERE e.source IN ('gmail','gmail:'||m.account) AND e.reference=json_extract(j.value,'$.reference'))
+      AND NOT EXISTS(SELECT 1 FROM removed r
+      WHERE r.source IN ('gmail','gmail:'||m.account) AND r.reference=json_extract(j.value,'$.reference'))
     ORDER BY m.rowid, j.key";
 
 fn normalize(text: &str) -> String {
@@ -89,6 +92,19 @@ pub fn init(db: &mut Connection) -> Result<()> {
             "ALTER TABLE mail_review ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
             UPDATE mail_review SET held=1;
             PRAGMA user_version=3;",
+        )?;
+    }
+    if version < 4 {
+        // `removed` keeps deleted purchases from returning with the next sync or scan.
+        tx.execute_batch(
+            "ALTER TABLE mail_review ADD COLUMN sender TEXT;
+            CREATE TABLE removed(source TEXT NOT NULL,reference TEXT NOT NULL,PRIMARY KEY(source,reference)) WITHOUT ROWID;
+            CREATE TABLE different_items(
+              a INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+              b INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+              PRIMARY KEY(a,b)) WITHOUT ROWID;
+            CREATE INDEX different_items_b ON different_items(b);
+            PRAGMA user_version=4;",
         )?;
     }
     tx.execute_batch(
@@ -275,6 +291,46 @@ pub fn import(db: &mut Connection, lines: Vec<Purchase>, cutoff: Option<Date>) -
     ingest(db, &lines, cutoff, false)
 }
 
+/// How many of these lines belong to purchases the user removed, which an import leaves out.
+pub fn count_removed(db: &Connection, lines: &[Purchase]) -> Result<usize> {
+    let mut count = 0;
+    for line in lines {
+        count += usize::from(is_removed(db, line)?);
+    }
+    Ok(count)
+}
+
+fn is_removed(db: &Connection, line: &Purchase) -> Result<bool> {
+    Ok(db
+        .prepare_cached("SELECT 1 FROM removed WHERE source=? AND reference=?")?
+        .exists(params![line.source.0, line.reference.0])?)
+}
+
+/// Deletes purchases for good and returns a description of each. Changes nothing if any of them
+/// does not exist.
+pub fn remove(db: &mut Connection, items: &[ItemId]) -> Result<Vec<String>> {
+    let tx = db.transaction()?;
+    let mut removed = Vec::new();
+    for item in items {
+        let label = tx
+            .query_row(
+                "SELECT id||': '||title||' ('||purchased||', '||total||' '||currency||')' FROM items WHERE id=?",
+                [item.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| eyre!("there is no purchase with ID {}; nothing was removed", item.0))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO removed SELECT source,reference FROM evidence WHERE item=?",
+            [item.0],
+        )?;
+        tx.execute("DELETE FROM items WHERE id=?", [item.0])?;
+        removed.push(label);
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
 pub struct ImportedMail {
     pub added: usize,
     /// Lines that belong to a purchase already in the ledger.
@@ -344,6 +400,9 @@ fn ingest(
         );
         // Gmail has already filtered by message date, not the purchase date.
         if !line.source.is_mail() && cutoff.is_some_and(|c| line.purchased < c) {
+            continue;
+        }
+        if is_removed(&tx, line)? {
             continue;
         }
         let known = tx
