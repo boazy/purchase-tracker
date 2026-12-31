@@ -70,6 +70,15 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
     return n;
   };
 
+  // Item thumbnails come in page sizes; ask the image CDNs for one fit for a 256px thumbnail.
+  const photoUrl = (src) => {
+    const url = typeof src === 'string' && URL.canParse(src, LIST_URL) ? new URL(src, LIST_URL) : null;
+    if (!url || url.protocol !== 'https:') return undefined;
+    if (url.hostname === 'thumbnail.image.rakuten.co.jp') url.searchParams.set('_ex', '256x256');
+    if (url.hostname === 'tshop.r10s.jp' && url.searchParams.has('downsize')) url.search = '?downsize=256:*';
+    return url.href;
+  };
+
   const readState = () =>
     page.evaluate(() => {
       const live = window.__INITIAL_STATE__;
@@ -150,6 +159,7 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
         price: parseYen(item.price, `price of order ${order.orderNumber} line ${i + 1}`),
         // The shop sets an item it could not supply to zero.
         quantity: item.units === 0 ? 0 : parseQuantity(item.units, `quantity of order ${order.orderNumber} line ${i + 1}`),
+        photo: photoUrl(item.itemImagePC || item.itemImageSP),
       })),
       shipping:
         shippingFee === undefined || shippingFee === null || shippingFee === ''
@@ -166,6 +176,7 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
           title: text(li.querySelector('.item-detail__title')),
           price: text(li.querySelector('.item-detail__price > span')),
           quantity: text(li.querySelector('.item-detail__order > span')),
+          photo: li.querySelector('.item-image__link img, .item-image img')?.src ?? null,
         })),
         accounting: [...document.querySelectorAll('.receipt-table__accounting > .receipt-table__row')].map(
           (row) => row.textContent || '',
@@ -180,6 +191,7 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
         title: nfkc(item.title),
         price: parseYen(item.price, `price of ${where}`),
         quantity: parseQuantity(item.quantity, `quantity of ${where}`),
+        photo: photoUrl(item.photo),
       };
     });
     let shipping = null;
@@ -287,6 +299,7 @@ async function rakuten({ page, start, visit, emit, since, progress }) {
           order_id: order.orderNumber,
         };
         if (order.shop) record.seller = order.shop;
+        if (line.photo) record.photo_url = line.photo;
         // Shipping is charged per order; it can only be attributed to a line when the order has one line.
         if (bought === 1 && shipping !== null) record.shipping = String(shipping);
         await emit(record, target.url);

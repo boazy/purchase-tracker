@@ -31,6 +31,11 @@ async function mercari({page, start, visit, emit, since, progress}) {
       }
       return out;
     };
+    // The first HTTPS image inside a link or row, which on Mercari is the item's thumbnail.
+    const photo = root => {
+      const img = all(root, el => el.localName === 'img' && /^https:/.test(el.currentSrc || el.src))[0];
+      return img && (img.currentSrc || img.src);
+    };
     const links = () => {
       const pattern = new RegExp(arg);
       const seen = new Map();
@@ -62,10 +67,14 @@ async function mercari({page, start, visit, emit, since, progress}) {
         const products = new Map();
         const productId = a => /^\/shops\/product\/([A-Za-z0-9_-]+)\/?$/.exec(new URL(a.href, location.href).pathname)?.[1];
         const items = new Map();
+        const photos = {};
         for (const a of all(document, el => el.localName === 'a' && el.href)) {
           const item = /^\/item\/([A-Za-z0-9_-]+)\/?$/.exec(new URL(a.href, location.href).pathname)?.[1];
           if (item && !items.has(item)) items.set(item, text(a));
+          if (item && !photos[`item:${item}`]) photos[`item:${item}`] = photo(a);
           const id = productId(a);
+          // A product's row can widen to most of the page, so only its own links hold its image.
+          if (id && !photos[`product:${id}`]) photos[`product:${id}`] = photo(a);
           if (!id || products.has(id)) continue;
           // Widen to the product's row: the largest ancestor that links to no other product.
           let row = a;
@@ -75,7 +84,7 @@ async function mercari({page, start, visit, emit, since, progress}) {
           }
           products.set(id, text(row));
         }
-        return {lines: text(document.body), items: [...items], products: [...products]};
+        return {lines: text(document.body), items: [...items], products: [...products], photos};
       }
     }
     throw Error(`unknown task ${task}`);
@@ -224,7 +233,7 @@ async function mercari({page, start, visit, emit, since, progress}) {
     const id = new RegExp(LINK).test(path) && path.split('/').filter(Boolean).at(-1);
     if (!id) fail(`transaction ${entry.url} opened an unexpected page`);
     const where = `transaction ${id}`;
-    const {lines, items, products} = await details();
+    const {lines, items, products, photos} = await details();
     const status = listStatus ?? detailStatus(lines);
     if (status === 'cancelled') { progress.end(); continue; }
     const purchased = isoDate(field(lines, PURCHASED));
@@ -249,7 +258,8 @@ async function mercari({page, start, visit, emit, since, progress}) {
           : rest.map(l => /^(?:[¥￥][\d,]+\s*)?[×✕]\s*(\d+)/.exec(l)).find(Boolean) ?? ['', '1'];
         const quantity = Number(qtyText?.[1]);
         if (!title || price === undefined || !(quantity > 0)) fail(`${where} product ${product} is missing a title, price or quantity`);
-        await send({...common, reference: `${order}:${product}`, title, quantity, total: String(subtotal ?? price * quantity)});
+        await send({...common, reference: `${order}:${product}`, title, quantity, total: String(subtotal ?? price * quantity),
+          photo_url: photos[`product:${product}`]});
       }
       progress.end();
       continue;
@@ -268,6 +278,7 @@ async function mercari({page, start, visit, emit, since, progress}) {
     const title = field(lines, '商品名') || single?.find(plainLine) || entry.lines.find(plainLine);
     if (!title) fail(`${where} has no item title`);
     await send({...common, reference: order, title, quantity, total: String(price),
+      photo_url: products.length ? photos[`product:${products[0][0]}`] : photos[`item:${id}`],
       paid: paid === undefined ? undefined : String(paid),
       fee: fee ? String(fee) : undefined,
       shipping: shipping === undefined ? undefined : String(shipping),

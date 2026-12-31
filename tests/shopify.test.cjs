@@ -72,7 +72,7 @@ const dawnRow = l => {
     ? `<dl><dt class="visually-hidden">Regular price</dt><dd class="regular-price"><s>${regular}</s></dd><dt class="visually-hidden">Sale price</dt><dd class="price">${final}</dd></dl>`
     : final;
   return `<tr role="row"><td id="Row${key}" headers="ColumnProduct" role="rowheader" scope="row" data-label="Product">
-<div><a href="${l.href}">${l.title}</a>${l.discountNote ? `<ul class="order-discount-list"><li>${l.discountNote}</li></ul>` : ''}</div></td>
+<div>${l.photo ? `<img src="${l.photo}" alt="" width="50">` : ''}<a href="${l.href}">${l.title}</a>${l.discountNote ? `<ul class="order-discount-list"><li>${l.discountNote}</li></ul>` : ''}</div></td>
 <td headers="Row${key} ColumnSku" role="cell" data-label="SKU">${l.sku}</td>
 <td headers="Row${key} ColumnPrice" role="cell" data-label="Price">${money(l.regularPrice, l.price)}</td>
 <td headers="Row${key} ColumnQuantity" role="cell" data-label="Quantity">${l.quantity}</td>
@@ -105,6 +105,7 @@ const classicRoutes = {
     name: '#1003', at: '2026-12-20T09:15:00Z', placed: 'December 20, 2026 at 9:15 am', payment: 'Paid', fulfillment: 'Fulfilled',
     lines: [
       {key: '40000000001:9f8e7d6c5b4a39281706f5e4d3c2b1a0', href: '/products/linen-shirt?variant=40000000001', title: 'Linen Shirt - Large', sku: 'LS-L',
+        photo: '//cdn.shopify.com/s/files/1/0001/0002/files/linen.jpg?v=1&width=100',
         regularPrice: '$40.00', price: '$35.00', quantity: 2, regularTotal: '$80.00', total: '$70.00', discountNote: 'SAVE10 (-$10.00)'},
       {key: 'f00dfeedbeefcafe0123456789abcdef', href: '', title: 'Gift wrapping', sku: '', price: '$25.00', quantity: 1, total: '$25.00'},
     ],
@@ -128,7 +129,7 @@ test('classic Dawn account: paginates, reads order details and line totals', asy
   const {lines, visited} = await run(classicRoutes, `${shop}/account`);
   assert.deepEqual(lines, [
     {reference: '#1003:40000000001', title: 'Linen Shirt - Large', purchased: '2026-12-20', currency: 'USD', total: '70.00', quantity: 2,
-      order_id: '#1003', discount: '10.00', status: 'fulfilled'},
+      order_id: '#1003', discount: '10.00', status: 'fulfilled', photo_url: 'https://cdn.shopify.com/s/files/1/0001/0002/files/linen.jpg?v=1&width=100'},
     {reference: '#1003:custom', title: 'Gift wrapping', purchased: '2026-12-20', currency: 'USD', total: '25.00', quantity: 1, order_id: '#1003', status: 'fulfilled'},
     {reference: '#1002:40000000777', title: 'Coffee Mug', purchased: '2026-12-10', currency: 'USD', total: '18.00', quantity: 1, order_id: '#1002',
       tax: '1.44', shipping: '5.00', discount: '1.00', status: 'unfulfilled'},
@@ -211,7 +212,8 @@ const item = (id, name, variantTitle, variant, quantity, total, discount = '0.0'
 const full5001 = {
   id: 'gid://shopify/Order/5001', name: '#3002', processedAt: '2026-12-18T22:10:00Z', financialStatus: 'PAID', fulfillmentStatus: 'FULFILLED', cancelledAt: null,
   totalPrice: usd('74.0'), totalTax: usd('4.0'), totalShipping: usd('0.0'),
-  lineItems: {nodes: [item(9001, 'Trail Socks', 'M', 51, 2, '30.0', '6.0'), item(9002, 'Water Bottle', 'Default Title', 52, 1, '46.0')], pageInfo: {hasNextPage: false, endCursor: 'x'}},
+  lineItems: {nodes: [item(9001, 'Trail Socks', 'M', 51, 2, '30.0', '6.0'),
+    {...item(9002, 'Water Bottle', 'Default Title', 52, 1, '46.0'), image: {url: 'https://cdn.shopify.com/s/files/1/0001/0002/files/bottle.png?v=7'}}], pageInfo: {hasNextPage: false, endCursor: 'x'}},
   fulfillments: {nodes: [{id: 'gid://shopify/Fulfillment/1', latestShipmentStatus: 'DELIVERED', updatedAt: '2026-12-22T15:00:00Z',
     events: {nodes: [{status: 'IN_TRANSIT', happenedAt: '2026-12-20T10:00:00Z'}, {status: 'DELIVERED', happenedAt: '2026-12-21T16:30:00Z'}]},
     fulfillmentLineItems: {nodes: [{lineItem: {id: 'gid://shopify/LineItem/9001'}}]}}]},
@@ -276,7 +278,7 @@ test('new customer accounts: loads more orders and fetches truncated order detai
   assert.deepEqual(byRef['#3002:51'], {reference: '#3002:51', title: 'Trail Socks - M', purchased: '2026-12-18', currency: 'USD', total: '24.0', quantity: 2,
     order_id: '#3002', discount: '6.0', status: 'delivered', delivered: '2026-12-21'});
   assert.deepEqual(byRef['#3002:52'], {reference: '#3002:52', title: 'Water Bottle', purchased: '2026-12-18', currency: 'USD', total: '46.0', quantity: 1,
-    order_id: '#3002', status: 'fulfilled'});
+    order_id: '#3002', status: 'fulfilled', photo_url: 'https://cdn.shopify.com/s/files/1/0001/0002/files/bottle.png?v=7'});
   assert.deepEqual(byRef['#3001:custom'], {reference: '#3001:custom', title: 'Gift Card', purchased: '2026-12-05', currency: 'USD', total: '10.0', quantity: 1,
     order_id: '#3001', tax: '0.8', shipping: '3.5', status: 'unfulfilled'});
   assert.equal(byRef['#3000:61'].status, 'cancelled');

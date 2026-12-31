@@ -61,7 +61,7 @@ function list(pages) {
 function detail({id, status, items, summary = []}) {
   const rows = items.map(item => `
     <div class="order-detail-item-content">
-      <a class="order-detail-item-content-img" href="//www.aliexpress.com/item/${item.product}.html?spm=a2g0o"></a>
+      <a class="order-detail-item-content-img" href="//www.aliexpress.com/item/${item.product}.html?spm=a2g0o"${item.background ? ` style="background-image: url('${item.background}')"` : ''}>${item.img ? `<img src="${item.img}">` : ''}</a>
       <div class="order-detail-item-content-info">
         <div class="item-title"><a href="//www.aliexpress.com/item/${item.product}.html?spm=a2g0o">${item.title}</a></div>
         ${item.sku ? `<div class="item-sku-attr">${item.sku}</div>` : ''}
@@ -86,16 +86,26 @@ async function run(t, {pages, details, since = null, cookie, saved}) {
   const browser = await chromium.launch({channel: 'chrome', headless: true});
   t.after(() => browser.close());
   const context = await browser.newContext();
+  // Fixtures name real image CDN addresses; keep the tests offline.
+  await context.route(/^https:\/\/[^/]+\.(?:alicdn|aliexpress-media)\.com\//, route => route.abort());
   if (cookie) await context.addCookies([{name: 'aep_usuc_f', value: cookie, domain: '.aliexpress.com', path: '/'}]);
   const page = await context.newPage();
   await page.setContent(list(pages));
   const visited = [];
   const lines = [];
+  const pauses = [];
   const visit = async url => {
     visited.push(url);
     const id = new URL(url).searchParams.get('orderId');
     assert.ok(details[id], `unexpected visit ${url}`);
     if (details[id].blank-- > 0) return page.setContent('<body>Details</body>');
+    if (details[id].refused-- > 0) {
+      const api = 'https://acs.aliexpress.com/h5/mtop.aliexpress.trade.buyer.order.detail/1.0/';
+      await page.route(api, route => route.fulfill({headers: {'access-control-allow-origin': '*'}, contentType: 'application/json',
+        body: JSON.stringify({ret: ['FAIL_SYS_USER_VALIDATE', 'RGV587_ERROR::SM::busy']})}));
+      await page.setContent('<body>Details</body>');
+      return page.evaluate(url => fetch(url).then(r => r.text()), api);
+    }
     if (details[id].charged) {
       const api = 'https://acs.aliexpress.com/h5/mtop.aliexpress.trade.buyer.order.detail/1.0/';
       await page.route(api, route => route.fulfill({headers: {'access-control-allow-origin': '*'}, contentType: 'application/json',
@@ -105,7 +115,8 @@ async function run(t, {pages, details, since = null, cookie, saved}) {
     await page.setContent(detail(details[id]));
   };
   const emit = async line => { lines.push(JSON.parse(JSON.stringify(line))); };
-  return {page, visited, lines, record, result: aliexpress({page, start: START, visit, emit, since, progress: record.progress})};
+  return {page, visited, lines, pauses, record, result: aliexpress({page, start: START, visit, emit, since, progress: record.progress,
+    pause: async ms => { pauses.push(ms); }})};
 }
 
 const ORDERS = [
@@ -134,9 +145,11 @@ const DETAILS = {
       ['Coupon', '-US $1.00'], ['Tax', 'US $0.42'], ['Total', 'US $7.81']]},
   '8190000000000002': {id: '8190000000000002', status: 'Completed',
     items: [
-      {product: '1005002', title: 'Storage box', sku: 'Color: Blue', price: 'US $1,204.00', quantity: 1},
-      {product: '1005003', title: 'Hooks', price: 'US $0.99', quantity: 10},
-      {product: '1005002', title: 'Storage box', sku: 'Color: Red', price: 'US $4.00', quantity: 1},
+      {product: '1005002', title: 'Storage box', sku: 'Color: Blue', price: 'US $1,204.00', quantity: 1,
+        background: 'https://ae-pic-a1.aliexpress-media.com/kf/Sblue.jpg_220x220.jpg'},
+      {product: '1005003', title: 'Hooks', price: 'US $0.99', quantity: 10, img: 'https://ae01.alicdn.com/kf/Hhooks.png_120x120.png'},
+      {product: '1005002', title: 'Storage box', sku: 'Color: Red', price: 'US $4.00', quantity: 1,
+        background: 'https://ae-pic-a1.aliexpress-media.com/kf/Sred.jpg_220x220.jpg'},
     ],
     summary: [['Subtotal', 'US $1,217.90'], ['Shipping', 'US $3.00'], ['Total', 'US $1,220.90']]},
   '8190000000000004': {id: '8190000000000004', status: 'Completed',
@@ -160,11 +173,14 @@ test('reads every page and order detail with per-line totals and currencies', as
       total: '6.90', quantity: 2, seller: 'Gadget Store', tax: '0.42', shipping: '1.99', discount: '1.50',
       status: 'Awaiting delivery', order_id: '8190000000000001'},
     {reference: '8190000000000002:1005002', title: 'Storage box (Color: Blue)', purchased: '2026-12-02', currency: 'USD',
-      total: '1204.00', quantity: 1, seller: 'Home Things', status: 'Completed', order_id: '8190000000000002'},
+      total: '1204.00', quantity: 1, seller: 'Home Things', status: 'Completed', order_id: '8190000000000002',
+      photo_url: 'https://ae-pic-a1.aliexpress-media.com/kf/Sblue.jpg_220x220.jpg'},
     {reference: '8190000000000002:1005003', title: 'Hooks', purchased: '2026-12-02', currency: 'USD',
-      total: '9.90', quantity: 10, seller: 'Home Things', status: 'Completed', order_id: '8190000000000002'},
+      total: '9.90', quantity: 10, seller: 'Home Things', status: 'Completed', order_id: '8190000000000002',
+      photo_url: 'https://ae01.alicdn.com/kf/Hhooks.png_120x120.png'},
     {reference: '8190000000000002:1005002:2', title: 'Storage box (Color: Red)', purchased: '2026-12-02', currency: 'USD',
-      total: '4.00', quantity: 1, seller: 'Home Things', status: 'Completed', order_id: '8190000000000002'},
+      total: '4.00', quantity: 1, seller: 'Home Things', status: 'Completed', order_id: '8190000000000002',
+      photo_url: 'https://ae-pic-a1.aliexpress-media.com/kf/Sred.jpg_220x220.jpg'},
     {reference: '8190000000000004:1005004', title: 'Desk lamp', purchased: '2026-11-03', currency: 'EUR',
       total: '1234.50', quantity: 1, seller: 'EU Warehouse', tax: '234.56', shipping: '0.00',
       status: 'Completed', order_id: '8190000000000004'},
@@ -210,6 +226,25 @@ test('takes the currency behind a bare dollar sign from the order data, reloadin
   await result;
   assert.deepEqual(lines.map(({currency, total}) => [currency, total]), [['USD', '30.00']]);
   assert.equal(visited.length, 2);
+});
+
+test('waits longer each time the store refuses, then continues', async t => {
+  const id = '8190000000000001';
+  const {lines, visited, pauses, result} = await run(t, {pages: [ORDERS[0].slice(0, 2)],
+    details: {...DETAILS, [id]: {...DETAILS[id], refused: 2}}});
+  await result;
+  assert.equal(lines.length, 4);
+  assert.equal(visited.length, 4);
+  assert.deepEqual(pauses, [30000, 60000, 1500]);
+});
+
+test('says the store is limiting requests when it keeps refusing', async t => {
+  const id = '8190000000000001';
+  const {lines, visited, result} = await run(t, {pages: [ORDERS[0].slice(0, 1)],
+    details: {[id]: {...DETAILS[id], refused: 9}}});
+  await assert.rejects(result, /limiting how many orders/);
+  assert.equal(visited.length, 4);
+  assert.deepEqual(lines, []);
 });
 
 test('rejects a bare dollar sign when the account currency is unknown', async t => {

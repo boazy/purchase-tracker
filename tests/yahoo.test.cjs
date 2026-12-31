@@ -86,7 +86,7 @@ const details = ({ oid, date, lines, amounts }) =>
 ${lines
   .map(
     (l) => `<li class="elDetail">
-    <p class="elImage"><a href="https://store.shopping.yahoo.co.jp/x/y.html"><img src="data:," alt=""></a></p>
+    <p class="elImage"><a href="https://store.shopping.yahoo.co.jp/x/y.html"><img src="${l.photo ?? 'data:,'}" alt=""></a></p>
     <p class="elName"><a href="https://store.shopping.yahoo.co.jp/x/y.html"><span>${l.name}</span></a></p>
     <div class="elInfo">${l.price === undefined ? '' : `<p class="elPrice">${l.price}</p>`}<p class="elNum">数量：${l.num}</p><p class="elShipData">発送日：2026/12/21</p></div>
   </li>`,
@@ -105,14 +105,14 @@ const detailFixtures = {
     date: '2026/12/20 21:04',
     lines: [
       { name: 'USB-C ケーブル 1m', price: '990円', num: 2 },
-      { name: '充電器 65W', price: '4,380円', num: 1 },
+      { name: '充電器 65W', price: '4,380円', num: 1, photo: 'https://item-shopping.c.yimg.jp/i/j/teststore_charger65' },
     ],
     amounts: [['商品合計', '6,360円'], ['送料', '0円'], ['合計金額(税込)', '6,360円']],
   },
   'shopb-20000202': {
     oid: 'shopb-20000202',
     date: '2026/12/18 08:30',
-    lines: [{ name: 'コーヒー豆 500g', price: '1,500円', num: 2 }],
+    lines: [{ name: 'コーヒー豆 500g', price: '1,500円', num: 2, photo: '//item-shopping.c.yimg.jp/i/j/shopb_coffee500' }],
     amounts: [['商品合計', '3,000円'], ['送料', '600円'], ['ストアクーポン', '-300円'], ['ポイント利用', '-100円'], ['合計金額(税込)', '3,200円']],
   },
   'teststore-10000088': {
@@ -187,8 +187,8 @@ test('reads full history across pages and year filters, one record per line', as
   const { lines, visited, fetched } = await run();
   assert.deepEqual(lines, [
     { reference: 'teststore-10000101#1', title: 'USB-C ケーブル 1m', purchased: '2026-12-20', currency: 'JPY', total: '1980', quantity: 2, order_id: 'teststore-10000101', seller: 'テストストア', status: '発送済み' },
-    { reference: 'teststore-10000101#2', title: '充電器 65W', purchased: '2026-12-20', currency: 'JPY', total: '4380', quantity: 1, order_id: 'teststore-10000101', seller: 'テストストア', status: '発送済み' },
-    { reference: 'shopb-20000202#1', title: 'コーヒー豆 500g', purchased: '2026-12-18', currency: 'JPY', total: '3000', quantity: 2, order_id: 'shopb-20000202', seller: '珈琲問屋B', status: '注文確認中', shipping: '600', discount: '300' },
+    { reference: 'teststore-10000101#2', title: '充電器 65W', purchased: '2026-12-20', currency: 'JPY', total: '4380', quantity: 1, order_id: 'teststore-10000101', seller: 'テストストア', status: '発送済み', photo_url: 'https://item-shopping.c.yimg.jp/i/j/teststore_charger65' },
+    { reference: 'shopb-20000202#1', title: 'コーヒー豆 500g', purchased: '2026-12-18', currency: 'JPY', total: '3000', quantity: 2, order_id: 'shopb-20000202', seller: '珈琲問屋B', status: '注文確認中', photo_url: 'https://item-shopping.c.yimg.jp/i/j/shopb_coffee500', shipping: '600', discount: '300' },
     { reference: 'teststore-10000088#1', title: 'ノート A5', purchased: '2026-11-02', currency: 'JPY', total: '990', quantity: 3, order_id: 'teststore-10000088', seller: 'テストストア', status: '発送済み', shipping: '0' },
     { reference: 'shopc-30000003#1', title: '折りたたみ傘', purchased: '2025-07-07', currency: 'JPY', total: '2200', quantity: 1, order_id: 'shopc-30000003', seller: 'かさ専門店', status: 'キャンセル済み', shipping: '550' },
   ]);

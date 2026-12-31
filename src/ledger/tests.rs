@@ -53,6 +53,142 @@ fn review(db: &Connection, account: &str, message: &str, lines: Value) {
 }
 
 #[test]
+fn inventory_filters_before_paging_and_searches_normalized_text() {
+    let mut db = ledger();
+    let input = (0..50)
+        .map(|n| {
+            store(
+                &n.to_string(),
+                json!({"title":format!("WH-1000XM5 電池 {n}")}),
+            )
+        })
+        .collect::<Vec<_>>();
+    import_store(&mut db, lines(json!(input)), None).unwrap();
+    let page =
+        |filters| serde_json::from_str::<Value>(&inventory::page(&db, filters).unwrap()).unwrap();
+    let last = page(inventory::Filters {
+        term: "wh1000",
+        offset: 48,
+        ..Default::default()
+    });
+    assert_eq!(last["total"], 50);
+    assert_eq!(last["items"].as_array().unwrap().len(), 2);
+    assert_eq!(last["items"][0]["reference"], "48");
+    assert_eq!(
+        page(inventory::Filters {
+            term: "電池",
+            source: "other",
+            ..Default::default()
+        })["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn manual_merge_rejects_stale_selection_and_keeps_both_sources_and_photo() {
+    let mut db = ledger();
+    let input = json!([
+        store("first", json!({"total":"750"})),
+        store(
+            "second",
+            json!({"title":"Alternate listing","photo_url":"https://m.media-amazon.com/images/I/example.jpg"})
+        )
+    ]);
+    import_store(&mut db, lines(input.clone()), None).unwrap();
+    db.execute(
+        "INSERT INTO photos SELECT source,reference,url,x'0102' FROM photo_sources",
+        [],
+    )
+    .unwrap();
+    let page: Value =
+        serde_json::from_str(&inventory::page(&db, Default::default()).unwrap()).unwrap();
+    let a = &page["items"][0];
+    let b = &page["items"][1];
+    assert_eq!(b["photo"], true);
+    let merge = |db: &mut Connection, a: &Value, b: &Value| {
+        let body = json!({"keep":a,"duplicate":b}).to_string();
+        inventory::merge(db, serde_json::from_str(&body).unwrap()).unwrap()
+    };
+    let mut stale = b.clone();
+    stale["reference"] = json!("deleted");
+    assert!(!merge(&mut db, a, &stale));
+    assert!(!merge(&mut db, a, a));
+    assert!(merge(&mut db, a, b));
+    assert!(!merge(&mut db, a, b));
+    assert_eq!(import_store(&mut db, lines(input), None).unwrap(), 0);
+    assert_eq!(rows(&db).len(), 1);
+    assert_eq!(rows(&db)[0]["total"], "750");
+    assert_eq!(search(&db, "alternate", 10).unwrap().len(), 1);
+    let id = a["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(inventory::photo(&db, id).unwrap(), Some(vec![1, 2]));
+    remove(&mut db, &[id]).unwrap();
+    assert!(inventory::photo(&db, id).unwrap().is_none());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM photos", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn stats_count_each_purchase_once_and_account_for_the_whole_file() {
+    let mut db = ledger();
+    let stats = |db: &Connection| serde_json::to_value(stats::load(db).unwrap()).unwrap();
+    let empty = stats(&db);
+    assert_eq!(empty["purchases"], 0);
+    assert_eq!(empty["shops"], json!([]));
+
+    import(
+        &mut db,
+        lines(json!([
+            store(
+                "a",
+                json!({"purchased":"2025-01-05","category":"Other/Miscellaneous"})
+            ),
+            store("b", json!({"title":"Lamp"})),
+            mail("me", "m:0", json!({"title":"Teapot","total":"5"})),
+        ])),
+        None,
+    )
+    .unwrap();
+    // Two receipts of one merged purchase both have a photo.
+    db.execute_batch(
+        "INSERT INTO photos SELECT source,reference,'u',x'01' FROM evidence;
+        UPDATE photos SET avif=NULL WHERE reference='b';
+        UPDATE evidence SET item=(SELECT item FROM evidence WHERE reference='a') WHERE reference='m:0';
+        DELETE FROM items WHERE reference='m:0';
+        CREATE TABLE stores(source TEXT PRIMARY KEY,last_scan TEXT);
+        INSERT INTO stores VALUES('amazon.co.jp:default','2026-12-31'),('yahoo:default',NULL);",
+    )
+    .unwrap();
+    let full = stats(&db);
+    assert_eq!(full["purchases"], 2);
+    assert_eq!(full["photos"], 1);
+    assert_eq!(
+        full["shops"],
+        json!([
+            {"source":"amazon.co.jp:default","purchases":2,"photos":1,"first":"2025-01-05","last":"2026-11-03","synced":"2026-12-31"},
+            {"source":"yahoo:default","purchases":0,"photos":0,"first":null,"last":null,"synced":null},
+        ])
+    );
+    assert_eq!(
+        full["years"],
+        json!([{"name":"2026","purchases":1},{"name":"2025","purchases":1}])
+    );
+    assert_eq!(
+        full["categories"],
+        json!([{"name":"No category","purchases":1},{"name":"Other","purchases":1}])
+    );
+    let parts: i64 = full["storage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["bytes"].as_i64().unwrap())
+        .sum();
+    assert_eq!(full["bytes"], parts);
+}
+
+#[test]
 fn reviewed_mail_then_store_keeps_review_and_original_price() {
     let mut db = ledger();
     review(

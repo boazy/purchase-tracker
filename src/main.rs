@@ -6,6 +6,7 @@ mod enrich;
 mod gateway;
 mod ledger;
 mod mail;
+mod photos;
 mod progress;
 mod rates;
 mod rpc;
@@ -13,6 +14,7 @@ mod schedule;
 mod skills;
 mod sync;
 mod taxonomy;
+mod web;
 
 use clap::{Parser, Subcommand};
 use config::{Config, Currency};
@@ -40,6 +42,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Browse, search and merge purchases in a local web app
+    Web {
+        /// Loopback port. Use 0 to choose a free port
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+    },
+    /// Refresh local data
+    #[command(subcommand)]
+    Update(UpdateAction),
+    /// Inspect the ledger database
+    #[command(subcommand)]
+    Db(DbAction),
     /// Manage store profiles and list registered sources
     #[command(subcommand)]
     Account(sync::Accounts),
@@ -118,6 +132,18 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum DbAction {
+    /// Show the database size and how many purchases each shop, year and category has
+    Stats,
+}
+
+#[derive(Subcommand)]
+enum UpdateAction {
+    /// Download product thumbnails and store them locally as AVIF
+    Photos(photos::Options),
+}
+
+#[derive(Subcommand)]
 enum MailAction {
     /// List the messages a scan would read, newest first. Sends nothing to a model
     Search {
@@ -179,6 +205,9 @@ fn main() -> Result<()> {
     let mut db = Connection::open(dir.join("purchases.db"))?;
     ledger::init(&mut db)?;
     match cli.command {
+        Command::Web { port } => web::run(&mut db, port)?,
+        Command::Update(UpdateAction::Photos(options)) => photos::run(&db, options)?,
+        Command::Db(DbAction::Stats) => print!("{}", ledger::stats::load(&db)?),
         Command::Account(action) => sync::accounts(&db, &dir, action)?,
         Command::Sync(args) => sync::run(&mut db, &cfg, &dir, args)?,
         Command::Schedule(_) | Command::Skills(_) | Command::Config(_) => unreachable!(),

@@ -56,7 +56,7 @@ function detailHtml(orderNumber, shopName, created, items, { shippingFee, hideSt
     orderData: {
       orderSummary: { orderNumber, shopName, orderCreationDate: created },
       itemObject: {
-        itemList: items.map(([itemName, price, units]) => ({ itemName, price, units })),
+        itemList: items.map(([itemName, price, units, itemImagePC]) => ({ itemName, price, units, itemImagePC })),
         totalOrderAmount: subtotal,
         shippingFee,
         paymentAmount: subtotal + (shippingFee || 0),
@@ -75,7 +75,7 @@ function booksDetailHtml(items, accounting) {
     <p class="order-info__date">注文日：2024年11月20日(水) 21:05</p>
     <ul>${items
       .map(
-        ([title, price, qty]) => `<li class="item"><div class="item-detail">
+        ([title, price, qty, photo]) => `<li class="item">${photo ? `<div class="item-image"><a class="item-image__link" href="#"><img src="${photo}" alt=""></a></div>` : ''}<div class="item-detail">
           <p class="item-detail__title"> ${title} </p>
           <p class="item-detail__price"><span>${price}</span></p>
           <p class="item-detail__order">数量：<span>${qty}</span></p></div></li>`,
@@ -135,8 +135,8 @@ function historyRoutes() {
     [LIST(1)]: listHtml(page1, { page: 1, next: true, pages: 2, ordersFound: 5, pageSize: 3 }),
     [LIST(2)]: listHtml(page2, { page: 2, next: false, pages: 2, ordersFound: 5, pageSize: 3 }),
     [DETAIL('123456-20241231-0000001', '111')]: detailHtml('123456-20241231-0000001', 'くらしの杜', '2025/01/01(水) 00:30', [['今治タオル フェイスタオル ２枚組', 1650, 1]], { shippingFee: 0 }),
-    [DETAIL('234567-20241215-0000002', '222')]: detailHtml('234567-20241215-0000002', 'ＡＢＣマート楽天市場店', '2024/12/15(日) 10:00', [['スニーカー 26.0cm', 8800, 1], ['靴下 3足組', 550, 2]], { shippingFee: 660, hideState: true }),
-    [BOOKS_URL]: booksDetailHtml([['ＪａｖａＳｃｒｉｐｔ本格入門', '3,278円', '２']], [['商品合計金額（税込）', '6,556円'], ['送料', '無料'], ['総合計', '6,556円']]),
+    [DETAIL('234567-20241215-0000002', '222')]: detailHtml('234567-20241215-0000002', 'ＡＢＣマート楽天市場店', '2024/12/15(日) 10:00', [['スニーカー 26.0cm', 8800, 1], ['靴下 3足組', 550, 2, 'https://thumbnail.image.rakuten.co.jp/@0_mall/abc/cabinet/sox.jpg?_ex=168x168']], { shippingFee: 660, hideState: true }),
+    [BOOKS_URL]: booksDetailHtml([['ＪａｖａＳｃｒｉｐｔ本格入門', '3,278円', '２', '//tshop.r10s.jp/book/cabinet/4436/4560470094436.jpg?downsize=130:*']], [['商品合計金額（税込）', '6,556円'], ['送料', '無料'], ['総合計', '6,556円']]),
     [BIC_DETAIL]: detailHtml('269553-20240301-0000123', '楽天ビック', '2024/03/01(金) 12:00', [['ワイヤレスイヤホン', 12800, 1]], { shippingFee: 0 }),
     [DETAIL('345678-20231010-0000003', '333')]: detailHtml('345678-20231010-0000003', 'お米の店', '2023/10/10(火) 08:00', [['新米 5kg', '3,980円', '1']], { shippingFee: '990円' }),
   };
@@ -185,6 +185,7 @@ test('walks every list page and emits one record per purchased line', async () =
       quantity: 2,
       order_id: '234567-20241215-0000002',
       seller: 'ABCマート楽天市場店',
+      photo_url: 'https://thumbnail.image.rakuten.co.jp/@0_mall/abc/cabinet/sox.jpg?_ex=256x256',
     },
     {
       reference: '213310-20241120-0123456789#1',
@@ -195,6 +196,7 @@ test('walks every list page and emits one record per purchased line', async () =
       quantity: 2,
       order_id: '213310-20241120-0123456789',
       seller: '楽天ブックス',
+      photo_url: 'https://tshop.r10s.jp/book/cabinet/4436/4560470094436.jpg?downsize=256:*',
       shipping: '0',
     },
     {

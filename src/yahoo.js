@@ -163,6 +163,11 @@ async function yahoo({ page, start, visit, emit, since, progress }) {
           name: text(el.querySelector('.elName')),
           price: text(el.querySelector('.elInfo .elPrice')),
           quantity: text(el.querySelector('.elInfo .elNum')),
+          photo: (() => {
+            const src = el.querySelector('.elImage img')?.getAttribute('src');
+            const photo = src && URL.canParse(src, response.url) ? new URL(src, response.url) : null;
+            return photo && photo.protocol === 'https:' ? photo.href : null;
+          })(),
         })),
         amounts: [...doc.querySelectorAll('.mdOrderReceipt .elTotalAmount .elList > li')].map((li) => ({
           label: text(li.querySelector('dt')),
@@ -206,7 +211,7 @@ async function yahoo({ page, start, visit, emit, since, progress }) {
       if (line.quantity === null) fail(`order ${oid} line ${i + 1} has no quantity`);
       const price = parseYen(line.price, `price of order ${oid} line ${i + 1}`);
       const quantity = parseQuantity(line.quantity, `quantity of order ${oid} line ${i + 1}`);
-      return { title, quantity, total: price * quantity };
+      return { title, quantity, total: price * quantity, photo: line.photo };
     });
 
     let subtotal = null;
@@ -238,6 +243,7 @@ async function yahoo({ page, start, visit, emit, since, progress }) {
       };
       if (seller) out.seller = seller;
       if (status) out.status = status;
+      if (line.photo) out.photo_url = line.photo;
       // Shipping and coupons are charged per order; attribute them only when the order has one line.
       if (lines.length === 1) {
         if (shipping !== null) out.shipping = String(shipping);

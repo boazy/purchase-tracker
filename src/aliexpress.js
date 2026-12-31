@@ -1,4 +1,4 @@
-async function aliexpress({page, start, visit, emit, since, progress}) {
+async function aliexpress({page, start, visit, emit, since, progress, pause = ms => page.waitForTimeout(ms)}) {
   // Currencies AliExpress prints without minor units.
   const ZERO = new Set(['JPY', 'KRW', 'CLP', 'VND', 'ISK', 'PYG', 'UGX', 'XOF', 'XAF']);
   // Keys are symbols with spaces removed and upper-cased; null marks a symbol shared by several currencies.
@@ -113,18 +113,36 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
   progress.list({found: wanted.length, total: wanted.length});
   // The page prints a bare "$" for several currencies, but the data behind it names the one charged.
   let data = [];
+  let refuse = () => {};
   page.on('response', response => {
-    if (/mtop\.aliexpress\.trade\.buyer\.order\.detail/.test(response.url())) data.push(response.text().catch(() => ''));
+    if (!/mtop\.aliexpress\.trade\.buyer\.order\.detail/.test(response.url())) return;
+    const refused = refuse;
+    data.push(response.text().catch(() => '').then(text => {
+      if (/FAIL_SYS_USER_VALIDATE|RGV587_ERROR/.test(text)) refused();
+      return text;
+    }));
   });
+  // AliExpress refuses order details for a while when they are read too quickly.
+  const PACE = 1500;
+  const BACKOFF = [30000, 60000, 120000];
+  let first = true;
   for (const order of wanted) {
     if (!progress.begin(order.id, order.purchased)) continue;
+    if (!first) await pause(PACE);
+    first = false;
     const detailsUrl = new URL(order.href || `/p/order/detail.html?orderId=${order.id}`, start).href;
     // Now and then the page loads without the order; loading it again helps.
-    for (let attempt = 1; ; attempt++) {
+    for (let blank = 0, refusals = 0; ;) {
       data = [];
+      const refused = new Promise(resolve => { refuse = () => resolve('refused'); });
       await visit(detailsUrl);
-      try { await page.waitForSelector('.order-detail-item-content', {timeout: 15000}); break; }
-      catch { if (attempt === 3) throw Error('AliExpress order page showed no items in 3 attempts'); }
+      const outcome = await Promise.race([refused,
+        page.waitForSelector('.order-detail-item-content', {timeout: 15000}).then(() => 'ready', () => 'blank')]);
+      if (outcome === 'ready') break;
+      if (outcome === 'refused') {
+        if (refusals === BACKOFF.length) throw Error('AliExpress is limiting how many orders can be read; wait a while before the next sync');
+        await pause(BACKOFF[refusals++]);
+      } else if (++blank === 3) throw Error('AliExpress order page showed no items in 3 attempts');
     }
     const detail = await page.evaluate(() => {
       const clean = s => (s || '').replace(/[\u00a0\u202f\u2009]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -135,6 +153,14 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
         copy.querySelectorAll('del, s, strike, [class*="origin"], [class*="quantity"]').forEach(n => n.remove());
         return clean(copy.textContent);
       };
+      // The product image is an <img> or the background of the line's image link.
+      const photo = row => {
+        const el = row.querySelector('[class*="item-content-img"], [class*="item-img"]');
+        const img = el?.matches('img') ? el : el?.querySelector('img');
+        const src = img ? img.getAttribute('src') : /url\(\s*["']?([^"')]+)/.exec(el ? getComputedStyle(el).backgroundImage : '')?.[1];
+        const url = src && URL.canParse(src, location.href) ? new URL(src, location.href) : null;
+        return url && url.protocol === 'https:' ? url.href : undefined;
+      };
       return {
         rows: [...document.querySelectorAll('.order-detail-item-content')].map(row => ({
           title: clean(row.querySelector('.item-title')?.innerText),
@@ -142,6 +168,7 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
           sku: clean(row.querySelector('.item-sku-attr')?.innerText),
           quantity: clean(row.querySelector('.item-price-quantity')?.innerText),
           price: amount(row.querySelector('.item-price')),
+          photo: photo(row),
         })),
         summary: [...document.querySelectorAll('.order-price-item')].map(row => {
           const cells = [...row.children];
@@ -205,6 +232,7 @@ async function aliexpress({page, start, visit, emit, since, progress}) {
         status: order.status || undefined,
         delivered,
         order_id: order.id,
+        photo_url: line.row.photo,
       }, detailsUrl);
     }
     progress.end();

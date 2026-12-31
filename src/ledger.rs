@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod duplicates;
+pub mod inventory;
 mod reconcile;
+pub mod stats;
 #[cfg(test)]
 mod tests;
 
@@ -108,7 +110,17 @@ pub fn init(db: &mut Connection) -> Result<()> {
         )?;
     }
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS evidence_links(
+        "CREATE TABLE IF NOT EXISTS photo_sources(
+        source TEXT NOT NULL, reference TEXT NOT NULL, url TEXT NOT NULL,
+        PRIMARY KEY(source,reference),
+        FOREIGN KEY(source,reference) REFERENCES evidence(source,reference)
+        ON UPDATE CASCADE ON DELETE CASCADE) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS photos(
+        source TEXT NOT NULL, reference TEXT NOT NULL, url TEXT NOT NULL, avif BLOB,
+        PRIMARY KEY(source,reference),
+        FOREIGN KEY(source,reference) REFERENCES evidence(source,reference)
+        ON UPDATE CASCADE ON DELETE CASCADE) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS evidence_links(
         source TEXT NOT NULL, reference TEXT NOT NULL, url TEXT NOT NULL,
         PRIMARY KEY(source,reference),
         FOREIGN KEY(source,reference) REFERENCES evidence(source,reference)
@@ -241,6 +253,7 @@ pub struct Purchase {
     delivered: Option<Date>,
     order_id: Option<OrderId>,
     order_url: Option<String>,
+    photo_url: Option<String>,
     email_url: Option<String>,
     category: Option<Category>,
 }
@@ -457,8 +470,23 @@ fn insert(tx: &Transaction, o: &Observed) -> Result<ItemId> {
 
 fn record_link(tx: &Transaction, line: &Purchase) -> Result<bool> {
     let mail = line.source.is_mail();
+    // A missing or unfamiliar CDN must not prevent an order from syncing.
+    let mut changed = false;
+    if !mail
+        && let Some(raw) = &line.photo_url
+        && let Ok(url) = url::Url::parse(raw)
+        && crate::photos::trusted(&url)
+    {
+        changed = tx
+            .prepare_cached(
+                "INSERT INTO photo_sources(source,reference,url) VALUES(?,?,?)
+              ON CONFLICT(source,reference) DO UPDATE SET url=excluded.url WHERE url<>excluded.url",
+            )?
+            .execute(params![line.source.0, line.reference.0, url.as_str()])?
+            > 0;
+    }
     let raw = match (&line.order_url, &line.email_url, mail) {
-        (None, None, _) => return Ok(false),
+        (None, None, _) => return Ok(changed),
         (Some(url), None, false) | (None, Some(url), true) => url,
         _ => eyre::bail!("link type does not match purchase source"),
     };
@@ -477,7 +505,8 @@ fn record_link(tx: &Transaction, line: &Purchase) -> Result<bool> {
         ON CONFLICT(source,reference) DO UPDATE SET url=excluded.url WHERE url<>excluded.url",
         )?
         .execute(params![line.source.0, line.reference.0, url.as_str()])?
-        > 0)
+        > 0
+        || changed)
 }
 
 // Never infer a payment from listed price components: tax may be inclusive,
@@ -519,17 +548,19 @@ fn update(tx: &Transaction, item: ItemId, o: &Observed) -> Result<bool> {
     Ok(evidence + changed > 0)
 }
 
-pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
+fn search_condition(term: &str) -> (&'static str, String) {
     let text = normalize(term);
-    let (predicate, value) = if text.chars().take(3).count() < 3 {
+    if text.chars().take(3).count() < 3 {
         ("instr(body,?) > 0", text)
     } else {
         (
             "search MATCH ?",
             format!("\"{}\"", text.replace('"', "\"\"")),
         )
-    };
-    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,'title',title,'source',source,'reference',reference,'order_id',order_id,
+    }
+}
+
+const PURCHASE_FIELDS: &str = "'title',title,'source',source,'reference',reference,'order_id',order_id,
         'order_url',(SELECT l.url FROM evidence e JOIN evidence_links l USING(source,reference)
             WHERE e.item=priced_items.id AND e.source<>'gmail' AND substr(e.source,1,6)<>'gmail:' LIMIT 1),
         'email_url',(SELECT CASE WHEN m.thread_id IS NOT NULL THEN gmail_url(m.account,m.thread_id)
@@ -537,7 +568,11 @@ pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
             LEFT JOIN evidence_links l USING(source,reference)
             LEFT JOIN mail_review m ON e.source='gmail:'||m.account AND m.message=substr(e.reference,1,instr(e.reference,':')-1)
             WHERE e.item=priced_items.id AND (e.source='gmail' OR substr(e.source,1,6)='gmail:') AND (l.url IS NOT NULL OR m.message IS NOT NULL) LIMIT 1),
-        'purchased',purchased,'quantity',quantity,'total',total,'paid',paid,'fee',fee,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by) FROM priced_items JOIN search ON search.rowid=priced_items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
+         'purchased',purchased,'quantity',quantity,'total',total,'paid',paid,'fee',fee,'currency',currency,'tax',tax,'shipping',shipping,'discount',discount,'seller',seller,'status',status,'delivered',delivered,'english',english,'maker',maker,'model',model,'category',category,'classified_by',classified_by";
+
+pub fn search(db: &Connection, term: &str, limit: u32) -> Result<Vec<String>> {
+    let (predicate, value) = search_condition(term);
+    let mut stmt = db.prepare(&format!("SELECT json_object('id',id,{PURCHASE_FIELDS}) FROM priced_items JOIN search ON search.rowid=priced_items.id WHERE {predicate} ORDER BY purchased DESC,id LIMIT ?"))?;
     Ok(stmt
         .query_map(params![value, limit], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -553,7 +588,7 @@ pub fn report(
     let mut totals = BTreeMap::<Currency, BTreeMap<Date, Decimal>>::new();
     let mut stmt = db.prepare("SELECT currency,total,paid,purchased FROM priced_items
         WHERE lower(trim(coalesce(status,''))) NOT IN
-        ('cancelled','canceled','refunded','returned','unpaid','awaiting payment','キャンセル済み','キャンセル','返金済み')")?;
+        ('cancelled','canceled','refunded','returned','unpaid','awaiting payment','expired','キャンセル済み','キャンセル','返金済み')")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let currency = row.get_ref(0)?.as_str()?.parse()?;

@@ -121,6 +121,13 @@ async function amazon({ page, start, visit, emit, since, progress }) {
 
   const ID = /\b(\d{3}-\d{7}-\d{7}|D\d{2}-\d{7}-\d{7})\b/;
 
+  // Page images carry size and experiment parts in their path; ask for the image itself at thumbnail size.
+  const photoUrl = (src) => {
+    const url = src && URL.canParse(src) ? new URL(src) : null;
+    const image = url && url.protocol === 'https:' && url.pathname.match(/^\/images\/(?:W\/[^/]+\/images\/)?I\/([^/.]+)\.(?:[^/]*\.)?(jpe?g|png|gif)$/i);
+    return image ? `https://${url.host}/images/I/${image[1]}._SL256_.${image[2]}` : null;
+  };
+
   const readList = () => page.evaluate(() => {
     const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
     const select = document.querySelector('select[name="timeFilter"], select[name="orderFilter"], select#time-filter, select#orderFilter');
@@ -180,6 +187,14 @@ async function amazon({ page, start, visit, emit, since, progress }) {
       }
       return null;
     };
+    // A product image belongs to a line when it links to the line's product, or is the only one beside it.
+    const photoOf = (root, link) => {
+      const images = [...root.querySelectorAll('img')].filter((img) => /\/images\/I\//.test(img.getAttribute('src') || ''));
+      const asin = ((link && link.getAttribute('href')) || '').match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/)?.[1];
+      const image = (asin && images.find((img) => (img.closest('a')?.getAttribute('href') || '').includes(`/${asin}`)))
+        || (images.length === 1 ? images[0] : null);
+      return image ? image.src : null;
+    };
     const markers = document.querySelectorAll('[data-component="itemTitle"]').length
       ? '[data-component="itemTitle"]' : '.yohtmlc-item';
     const lines = [...document.querySelectorAll(markers)].map((marker) => {
@@ -197,6 +212,7 @@ async function amazon({ page, start, visit, emit, since, progress }) {
         text: clean(box.textContent),
         seller: findSeller(box),
         status: statusOf(box),
+        photo: photoOf(box, link),
       };
     });
     // Amazon Fresh lists its items in a table that states the total of each row.
@@ -206,7 +222,7 @@ async function amazon({ page, start, visit, emit, since, progress }) {
       const change = clean(row.querySelector('.ufpo-item-status')?.textContent).match(/(refunded|返金済み?|cancelled|キャンセル済み?)\s*[(（]\s*(\d+)/i);
       lines.push({
         title: clean(link?.textContent), href: link && link.getAttribute('href'), rowTotal: true,
-        price: text(row, '[id$="-item-total-price"]'), qty: qty ?? '', text: '', seller: null,
+        price: text(row, '[id$="-item-total-price"]'), qty: qty ?? '', text: '', seller: null, photo: photoOf(row, link),
         // A partly refunded or cancelled row still holds a purchase.
         status: change && change[2] === qty ? change[1] + (/^返金/.test(change[1]) ? '済み' : '') : null,
       });
@@ -385,6 +401,8 @@ async function amazon({ page, start, visit, emit, since, progress }) {
       };
       if (line.seller) result.seller = line.seller;
       if (status) result.status = status;
+      const photo = photoUrl(line.photo);
+      if (photo) result.photo_url = photo;
       if (status === 'delivered') {
         const date = findDate(line.status || order.statuses[0] || '');
         if (date) {

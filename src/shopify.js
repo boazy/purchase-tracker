@@ -65,6 +65,10 @@ async function shopify({page, start, visit, emit, since, progress}) {
     }
     return (neg ? '-' : '') + BigInt(int).toString() + (frac ? `.${frac}` : '');
   }
+  const photoUrl = (src, base) => {
+    const url = typeof src === 'string' && src.trim() && URL.canParse(src, base) ? new URL(src, base) : null;
+    return url && url.protocol === 'https:' ? url.href : undefined;
+  };
   const iso = text => {
     for (const code of String(text || '').match(/\b[A-Z]{3}\b/g) || []) if (CURRENCIES.has(code)) return code;
     return null;
@@ -232,6 +236,8 @@ async function shopify({page, start, visit, emit, since, progress}) {
             order_id: order.name,
           };
           if (cut && !zero(cut)) line.discount = abs(cut);
+          const photo = photoUrl(li.image?.url ?? li.variant?.image?.url, detailsUrl);
+          if (photo) line.photo_url = photo;
           if (lines.length === 1) {
             if (num(order.totalTax?.amount)) line.tax = num(order.totalTax.amount);
             if (num(order.totalShipping?.amount)) line.shipping = num(order.totalShipping.amount);
@@ -299,8 +305,10 @@ async function shopify({page, start, visit, emit, since, progress}) {
                 const parts = [...copy.querySelectorAll('dd, .price, .money')].map(e => clean(e.textContent)).filter(t => /\d/.test(t));
                 return {final: parts.pop() || clean(copy.textContent), struck};
               };
+              const image = product.querySelector('img') || row.querySelector('img');
               lines.push({ids: [row.id, ...[...row.cells].map(c => `${c.id} ${c.getAttribute('headers') || ''}`)].join(' '),
                 href: link?.getAttribute('href') || '', title, sku: clean(cols.sku?.textContent),
+                photo: image ? image.currentSrc || image.src : '',
                 quantity: clean(cols.quantity?.textContent), price: plain(cols.price), total: plain(cols.total)});
             } else if (row.cells.length >= 2) {
               const first = row.cells[0], last = row.cells[row.cells.length - 1];
@@ -363,6 +371,8 @@ async function shopify({page, start, visit, emit, since, progress}) {
             const regular = money(row.total.struck) ?? (money(row.price.struck) && times(money(row.price.struck), quantity));
             const variant = row.ids.match(/(\d+):[0-9a-f]{6,}/i)?.[1] || row.href.match(/[?&]variant=(\d+)/)?.[1];
             const line = {reference: reference(name, variant, counts), title: row.title, purchased: date, currency, total: final, quantity, order_id: name};
+            const photo = photoUrl(row.photo, entry.href);
+            if (photo) line.photo_url = photo;
             const discounts = [];
             if (regular && !zero(sub(regular, final))) discounts.push(abs(sub(regular, final)));
             if (order.lines.length === 1) {

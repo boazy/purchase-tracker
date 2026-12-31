@@ -12,6 +12,8 @@ let page;
 test.before(async () => {
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   page = await browser.newPage();
+  // Fixtures name real image CDN addresses; keep the tests offline.
+  await page.route(/^https:\/\/m\.media-amazon\.com\//, (route) => route.abort());
 });
 test.after(async () => {
   await browser.close();
@@ -48,9 +50,9 @@ const card = ({ id, placed, total, details, asins = [], status = '', labels = ['
   </div>
 </div>`;
 
-const item = ({ asin, title, price, qty, seller }) => `
+const item = ({ asin, title, price, qty, seller, photo }) => `
 <div class="a-fixed-left-grid"><div class="a-fixed-left-grid-inner">
-  <div class="a-fixed-left-grid-col a-col-left"><div data-component="itemImage"><a href="/dp/${asin}"><img alt=""></a>
+  <div class="a-fixed-left-grid-col a-col-left"><div data-component="itemImage"><a href="/dp/${asin}"><img alt=""${photo ? ` src="${photo}"` : ''}></a>
     ${qty ? `<span class="od-item-view-qty"><span>${qty}</span></span>` : ''}</div></div>
   <div class="a-fixed-left-grid-col a-col-right">
     <div data-component="itemTitle"><a class="a-link-normal" href="/dp/${asin}?ref_=od">${title}</a></div>
@@ -146,14 +148,16 @@ test('Amazon Japan: years, pagination, cutoff, archived orders, and details', as
     [`${JP}/your-orders/order-details?orderID=249-1111111-1111111&ref=ppx`]: detailsPage({
       id: '249-1111111-1111111', date: '2024年11月20日',
       shipments: [{ status: '配達済み 11月22日', items: [
-        { asin: 'B0AAAAAAA1', title: 'USB-C ケーブル 2m', price: '￥1,280', qty: '2', seller: { label: '販売:', name: 'Amazon.co.jp' } },
+        { asin: 'B0AAAAAAA1', title: 'USB-C ケーブル 2m', price: '￥1,280', qty: '2', seller: { label: '販売:', name: 'Amazon.co.jp' },
+          photo: 'https://m.media-amazon.com/images/W/MEDIAX_1306696-T4/images/I/71JWlepEHZL._SS284_.jpg' },
         { asin: 'B0AAAAAAA2', title: 'モバイルバッテリー', price: '￥3,980', seller: { label: '販売:', name: 'アンカー・ジャパン' } },
       ] }],
       summary: [['商品の小計:', '￥6,540'], ['配送料・手数料:', '￥0'], ['注文合計:', '￥6,540'], ['ご請求額:', '￥6,540']],
     }),
     [`${JP}/gp/your-account/order-details?orderID=249-2222222-2222222`]: detailsPage({
       id: '249-2222222-2222222', date: '2024年3月5日',
-      shipments: [{ status: '配達済み 2024/03/07', items: [{ asin: 'B0BBBBBBB1', title: 'コーヒー豆 500g', price: '￥2,500', seller: { label: '販売:', name: '珈琲問屋' } }] }],
+      shipments: [{ status: '配達済み 2024/03/07', items: [{ asin: 'B0BBBBBBB1', title: 'コーヒー豆 500g', price: '￥2,500', seller: { label: '販売:', name: '珈琲問屋' },
+        photo: 'https://m.media-amazon.com/images/I/41Cv2qfh3sL._AC_SX90_.png' }] }],
       summary: [['商品の小計:', '￥2,500'], ['配送料・手数料:', '￥410'], ['クーポン割引:', '-￥200'], ['Amazonポイント:', '-￥100'], ['注文合計:', '￥2,710'], ['ご請求額:', '￥2,610']],
     }),
     [`${JP}/your-orders/order-details?orderID=249-3333333-3333333`]: detailsPage({
@@ -178,9 +182,11 @@ test('Amazon Japan: years, pagination, cutoff, archived orders, and details', as
   assert.ok(!visited.some((url) => url.includes('year-2023&startIndex')), 'pagination stops at the cutoff');
   assert.ok(!visited.some((url) => url.includes('5555555') || url.includes('6666666')), 'orders before the cutoff are not opened');
   assert.deepEqual(emitted, [
-    { reference: '249-1111111-1111111:B0AAAAAAA1', title: 'USB-C ケーブル 2m', purchased: '2024-11-20', currency: 'JPY', total: '2560', quantity: 2, order_id: '249-1111111-1111111', seller: 'Amazon.co.jp', status: 'delivered', delivered: '2024-11-22' },
+    { reference: '249-1111111-1111111:B0AAAAAAA1', title: 'USB-C ケーブル 2m', purchased: '2024-11-20', currency: 'JPY', total: '2560', quantity: 2, order_id: '249-1111111-1111111', seller: 'Amazon.co.jp', status: 'delivered', delivered: '2024-11-22',
+      photo_url: 'https://m.media-amazon.com/images/I/71JWlepEHZL._SL256_.jpg' },
     { reference: '249-1111111-1111111:B0AAAAAAA2', title: 'モバイルバッテリー', purchased: '2024-11-20', currency: 'JPY', total: '3980', quantity: 1, order_id: '249-1111111-1111111', seller: 'アンカー・ジャパン', status: 'delivered', delivered: '2024-11-22' },
-    { reference: '249-2222222-2222222:B0BBBBBBB1', title: 'コーヒー豆 500g', purchased: '2024-03-05', currency: 'JPY', total: '2500', quantity: 1, order_id: '249-2222222-2222222', seller: '珈琲問屋', status: 'delivered', delivered: '2024-03-07', shipping: '410', discount: '200', paid: '2610' },
+    { reference: '249-2222222-2222222:B0BBBBBBB1', title: 'コーヒー豆 500g', purchased: '2024-03-05', currency: 'JPY', total: '2500', quantity: 1, order_id: '249-2222222-2222222', seller: '珈琲問屋', status: 'delivered', delivered: '2024-03-07',
+      photo_url: 'https://m.media-amazon.com/images/I/41Cv2qfh3sL._SL256_.png', shipping: '410', discount: '200', paid: '2610' },
     { reference: '249-3333333-3333333:B0CCCCCCC1', title: 'キャンセルした商品', purchased: '2024-01-10', currency: 'JPY', total: '1000', quantity: 1, order_id: '249-3333333-3333333', status: 'cancelled' },
     { reference: '249-4444444-4444444:B0DDDDDDD1', title: '年末の買い物', purchased: '2023-12-30', currency: 'JPY', total: '980', quantity: 1, order_id: '249-4444444-4444444', status: 'delivered', delivered: '2024-01-02' },
     { reference: '249-7777777-7777777:B0FFFFFFF1', title: 'アーカイブ済みの商品', purchased: '2023-07-01', currency: 'JPY', total: '1500', quantity: 1, order_id: '249-7777777-7777777' },

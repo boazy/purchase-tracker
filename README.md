@@ -32,6 +32,7 @@ You need:
 Some features need more:
 
 - Gmail scanning uses the `gog` command, signed in to your Google account.
+- `update photos` needs `curl` and ImageMagick 7 (`magick`) with AVIF support.
 - `skills install` needs Node.js 22.20 or later, and Git.
 - Model features use [OMP](https://github.com/can1357/oh-my-pi) by default, or Pi or OpenCode.
 
@@ -107,6 +108,25 @@ purchases search | jq -r '[.purchased, .total, .currency, .title] | @tsv'
 
 Results are JSON, one purchased line per row, newest first. They include links to the order page and the Gmail receipt when available. The term must appear as one contiguous piece of text, so search `sony` and `headphones` separately. Case and hyphens are ignored.
 
+## Browse purchases in a browser
+
+Run `purchases web` and open the address it prints. The app listens on `127.0.0.1:8787`. Use `purchases web --port 0` to pick a free port. Anyone on the same computer who can connect to that port can read and merge purchases. Press Ctrl-C to stop the server.
+
+Search by name, model or order number, filter by source or category, and open a purchase to see its details and links. To merge duplicate records, select two purchases in the same currency and choose which one to keep. **Merging is permanent.** The chosen title, price and quantity count once. The ledger keeps both source references, so later syncs recognize both records.
+
+The **Statistics** tab shows the same numbers as [`purchases db stats`](#database-statistics). Select a shop there to list its purchases.
+
+### Product photos
+
+```bash
+purchases sync rakuten --full
+purchases update photos
+```
+
+Sync saves image links when the store provides them. For older orders, use `--full` with each store you want to revisit. For Amazon orders with a product ID, `update photos` can also try the catalog image without a new sync.
+
+`update photos` fetches up to 500 missing or changed images per run, four at a time. It stores AVIF thumbnails no larger than 256 × 256 pixels in the ledger. Use `--limit 50` for a smaller batch or `--jobs 2` for fewer simultaneous downloads. If the store returns a placeholder or no image, the command skips that link on later runs. Use `--force` to retry those links and refresh saved images. Browsing uses only local thumbnails.
+
 ## Reports
 
 ```bash
@@ -116,7 +136,15 @@ purchases report --rate USD=150   # use your own rate for a currency
 purchases report --offline        # use only rates already downloaded
 ```
 
-Reports cover the whole ledger and leave out cancelled, refunded, returned and unpaid purchases. `--paid` fails if any purchase has no recorded payment.
+Reports cover the whole ledger and leave out cancelled, refunded, returned, unpaid and expired purchases. `--paid` fails if any purchase has no recorded payment.
+
+## Database statistics
+
+```bash
+purchases db stats
+```
+
+This prints the size of the database and what takes up the space. It then counts purchases by shop, year and top-level category, including cancelled and refunded ones. For each shop it also shows how many purchases have a photo, the first and latest purchase dates, and the last sync. A merged purchase counts once, under the shop of the record you kept.
 
 ## Gmail receipts
 
@@ -233,6 +261,7 @@ Some commands send data elsewhere:
 | `ask` | Your question and matching purchases, without seller, order number or links, to your model provider |
 | `dedup` | Titles, prices, dates and shops of possible duplicates, without order numbers, to your model provider |
 | `mail scan`, and `sync --all` after `mail add` | Subjects and the start of matching emails, to your model provider |
+| `update photos` | Product image requests to store image hosts |
 | `report` | Currency codes and date ranges, to [Frankfurter](https://frankfurter.dev) |
 
 Text sent to a model is redacted first, using the settings above. Redaction matches patterns, so it can miss personal details.
