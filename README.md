@@ -178,6 +178,8 @@ purchases ask --search 電池 'Which batteries do I buy most often?'
 
 `enrich` adds an English name, maker, model and category to items that lack an English name. It handles 25 items unless you set `--limit`. If one fails, it reports why, continues, and tries that item again in a later run after the others. `ask` answers a question about up to 20 matching purchases.
 
+With OMP, `enrich` uses two models: your default model names the products, 20 per request, and OMP's `judge` model picks each category. If OMP has no judge model, the naming model picks the category too. Pi and OpenCode use one model for both.
+
 The default hierarchy has 755 specific categories, grouped under broader ones. `purchases categories` prints it. `purchases reclassify` changes it and moves existing items by rules, showing a preview unless you add `--apply`.
 
 ## Daily sync
@@ -205,12 +207,14 @@ harness = "omp"          # or "pi", "opencode"
 store_history = "all"    # or a number of days
 mail_history = 30        # days, or "all"
 mail_filter = "-category:promotions"  # as in Gmail's search box
+name_model = "@default"  # names products in enrich; OMP only
+category_model = "@judge"  # picks categories in enrich; OMP only
 redact = ["email", "phone", "url", "address", "card"]
 redact_patterns = []     # extra regular expressions to remove
 redact_terms = []        # exact text to remove, such as your name
 ```
 
-Add `model = "provider/name"` to override the harness's default model.
+Add `model = "provider/name"` to override the harness's default model. `name_model` follows it unless you set `name_model` too.
 `mail_keywords` replaces the list of subject words that a Gmail scan looks for. The generated file contains the default list.
 
 Data is kept in `~/.local/share/purchases`, on macOS too. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
@@ -223,7 +227,7 @@ Some commands send data elsewhere:
 
 | Command | What is sent |
 |---|---|
-| `enrich` | Product titles and category names, to your model provider |
+| `enrich` | Product titles and category names, to your model provider and, with OMP, the provider of its `judge` model |
 | `ask` | Your question and matching purchases, without seller, order number or links, to your model provider |
 | `dedup` | Titles, prices, dates and shops of possible duplicates, without order numbers, to your model provider |
 | `mail scan`, and `sync --all` after `mail add` | Subjects and the start of matching emails, to your model provider |

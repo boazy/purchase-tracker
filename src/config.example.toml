@@ -11,6 +11,13 @@
 # Model for the harness to use. Leave it out to use the harness's own default.
 #model = "provider/name"
 
+# Models for `purchases enrich`, with "omp" only. "@default", "@smol" and "@judge" are
+# the roles set in omp. name_model writes the English name, maker and model number, and
+# follows model above unless it is set. "@smol" is faster but makes more mistakes.
+# category_model picks the category. Use a judge model, from `omp models --kind judge`.
+#name_model = "@default"
+#category_model = "@judge"
+
 # How far back to read store orders: a number of days, or "all".
 #store_history = "all"
 

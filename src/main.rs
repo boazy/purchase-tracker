@@ -3,6 +3,7 @@ mod config;
 mod cookies;
 mod dedup;
 mod enrich;
+mod gateway;
 mod ledger;
 mod mail;
 mod progress;

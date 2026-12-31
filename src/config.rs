@@ -363,6 +363,8 @@ struct RawConfig {
     reporting_currency: Option<Currency>,
     harness: Option<Harness>,
     model: Option<String>,
+    name_model: Option<String>,
+    category_model: Option<String>,
     store_history: Option<RawLookback>,
     mail_history: Option<RawLookback>,
     mail_keywords: Option<Vec<Keyword>>,
@@ -394,6 +396,10 @@ pub struct Config {
     pub reporting_currency: Currency,
     pub harness: Harness,
     pub model: Option<String>,
+    /// OMP model that names products for `enrich`.
+    pub name_model: String,
+    /// OMP judge that picks categories for `enrich`.
+    pub category_model: String,
     pub store_history: Lookback,
     pub mail_history: Lookback,
     pub mail_keywords: Vec<Keyword>,
@@ -429,10 +435,20 @@ impl Config {
     }
 
     fn from_raw(raw: RawConfig) -> Result<Self> {
-        let model = raw
-            .model
-            .map(|m| m.trim().to_owned())
-            .filter(|m| !m.is_empty());
+        let set =
+            |model: Option<String>| model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        let harness = raw.harness.unwrap_or_default();
+        let model = set(raw.model);
+        let name_model = set(raw.name_model);
+        let category_model = set(raw.category_model);
+        if harness != Harness::Omp && (name_model.is_some() || category_model.is_some()) {
+            bail!(
+                "name_model and category_model work only with harness \"omp\"; {harness} uses model for everything"
+            );
+        }
+        let name_model = name_model
+            .or_else(|| model.clone())
+            .unwrap_or_else(|| "@default".to_owned());
         let store_history = match raw.store_history {
             Some(raw) => raw.into_lookback("store_history")?,
             None => Lookback::All,
@@ -462,8 +478,10 @@ impl Config {
         let rules = build_rules(&categories, &raw.redact_patterns, &raw.redact_terms)?;
         Ok(Self {
             reporting_currency: raw.reporting_currency.unwrap_or_default(),
-            harness: raw.harness.unwrap_or_default(),
+            harness,
             model,
+            name_model,
+            category_model: category_model.unwrap_or_else(|| "@judge".to_owned()),
             store_history,
             mail_history,
             mail_keywords,
@@ -714,6 +732,8 @@ mod tests {
             reporting_currency: Some(_),
             harness: Some(_),
             model: Some(_),
+            name_model: Some(_),
+            category_model: Some(_),
             store_history: Some(_),
             mail_history: Some(_),
             mail_keywords: Some(_),
@@ -730,10 +750,23 @@ mod tests {
         let (example, default) = (Config::from_toml(&text).unwrap(), Config::default());
         assert_eq!(example.reporting_currency, default.reporting_currency);
         assert_eq!(example.harness, default.harness);
+        assert_eq!(example.name_model, default.name_model);
+        assert_eq!(example.category_model, default.category_model);
         assert_eq!(example.store_history, default.store_history);
         assert_eq!(example.mail_history, default.mail_history);
         assert_eq!(example.mail_keywords, default.mail_keywords);
         assert_eq!(example.mail_filter, default.mail_filter);
+    }
+
+    #[test]
+    fn enrich_models_are_refused_where_they_would_be_ignored() {
+        let names = |text| Config::from_toml(text).unwrap().name_model;
+        assert_eq!(names("model = 'm'"), "m");
+        assert_eq!(names("model = 'm'\nname_model = 'n'"), "n");
+        for harness in ["pi", "opencode"] {
+            let text = format!("harness = '{harness}'\ncategory_model = 'x'");
+            assert!(Config::from_toml(&text).is_err());
+        }
     }
 
     #[test]
