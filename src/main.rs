@@ -63,7 +63,8 @@ enum Command {
     },
     /// Normalize English names and classify unprocessed items with the configured LLM
     Enrich {
-        #[arg(long, default_value_t = 25)]
+        /// Maximum number of items to enrich in this run
+        #[arg(long, default_value_t = 500)]
         limit: u32,
         /// Batches of 20 items to work on at a time, with omp only [default: 8]
         #[arg(long, short, value_parser = clap::value_parser!(u8).range(1..=32))]

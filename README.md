@@ -172,11 +172,11 @@ Two lines that one store account or one email lists separately are never treated
 ## Names and categories
 
 ```bash
-purchases enrich --limit 25
+purchases enrich
 purchases ask --search 電池 'Which batteries do I buy most often?'
 ```
 
-`enrich` adds an English name, maker, model and category to items that lack an English name. It handles 25 items unless you set `--limit`. If one fails, it reports why, continues, and tries that item again in a later run after the others. `ask` answers a question about up to 20 matching purchases.
+`enrich` adds an English name, maker, model and category to items that lack an English name. It handles up to 500 items per run unless you set `--limit`. If one fails, it reports why, continues, and tries that item again in a later run after the others. `ask` answers a question about up to 20 matching purchases.
 
 With OMP, `enrich` uses two models: your default model names the products, 20 per request, and OMP's `judge` model picks each category. If OMP has no judge model, the naming model picks the category too. Pi and OpenCode use one model for both.
 
