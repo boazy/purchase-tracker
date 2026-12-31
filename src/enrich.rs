@@ -3,16 +3,23 @@ use crate::{
     config::{Config, Harness},
     gateway::Gateway,
     progress::plural,
-    rpc::{SYSTEM_PROMPT, Worker},
+    rpc::{SYSTEM_PROMPT, Unavailable, Worker},
     taxonomy::{self, Category, Tree},
 };
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 /// Titles named by one request.
 const BATCH: usize = 20;
+/// Batches in progress at a time with OMP, unless `--jobs` is given.
+const JOBS: u8 = 8;
 /// Most options a judge accepts in one question.
 const MAX_OPTIONS: usize = 255;
 
@@ -124,6 +131,30 @@ struct Question<'a> {
     options: Vec<(&'a str, Option<String>)>,
 }
 
+fn unavailable<T>(result: &Result<T>) -> Option<Unavailable> {
+    result.as_ref().err()?.downcast_ref().cloned()
+}
+
+/// Runs `ask` for each item until a model is unavailable; the rest then fail for that reason.
+fn until_unavailable<T, R>(
+    items: impl IntoIterator<Item = T>,
+    mut ask: impl FnMut(T) -> Result<R>,
+) -> Vec<Result<R>> {
+    let mut down: Option<Unavailable> = None;
+    items
+        .into_iter()
+        .map(|item| {
+            if let Some(reason) = &down {
+                bail!(reason.clone());
+            }
+            let result = ask(item);
+            down = unavailable(&result);
+            result
+        })
+        .collect()
+}
+
+/// A failure is [`Unavailable`] if it says nothing about the items asked about.
 trait Models {
     /// Answers a naming prompt.
     fn ask(&mut self, prompt: &str) -> Result<String>;
@@ -159,29 +190,30 @@ impl Models for Worker {
         Worker::ask(self, prompt)
     }
     fn choose(&mut self, questions: &[Question]) -> Vec<Result<String>> {
-        questions
-            .iter()
-            .map(|question| choose_by_chat(&mut |prompt| Worker::ask(self, prompt), question))
-            .collect()
+        until_unavailable(questions, |question| {
+            choose_by_chat(&mut |prompt| Worker::ask(self, prompt), question)
+        })
     }
 }
 
 /// OMP: a chat model names products and a judge picks their categories.
+/// Clones share one gateway process.
+#[derive(Clone)]
 struct Omp {
-    gateway: Gateway,
+    gateway: Arc<Gateway>,
     names: String,
     categories: String,
     /// Chat model that picks categories because no judge is available.
-    instead_of_judge: Option<String>,
+    instead_of_judge: Arc<OnceLock<String>>,
 }
 
 impl Omp {
     fn start(cfg: &Config) -> Result<Self> {
         Ok(Self {
-            gateway: Gateway::start()?,
+            gateway: Arc::new(Gateway::start()?),
             names: cfg.name_model.clone(),
             categories: cfg.category_model.clone(),
-            instead_of_judge: None,
+            instead_of_judge: Arc::default(),
         })
     }
 
@@ -189,7 +221,8 @@ impl Omp {
         let body = json!({"model":model,"messages":[{"role":"system","content":SYSTEM_PROMPT},{"role":"user","content":prompt}]});
         let reply = self
             .gateway
-            .call("/v1/chat/completions", vec![body])?
+            .call("/v1/chat/completions", vec![body])
+            .map_err(|error| Unavailable(format!("{error:#}")))?
             .remove(0)
             .into_body()?;
         let choice = &reply["choices"][0];
@@ -204,7 +237,7 @@ impl Omp {
             .ok_or_else(|| eyre!("{model} returned no text"))
     }
 
-    fn judge(&mut self, questions: &[Question]) -> Result<Vec<Result<String>>> {
+    fn judge(&mut self, questions: &[Question]) -> Vec<Result<String>> {
         let bodies = questions
             .iter()
             .map(|question| {
@@ -218,21 +251,32 @@ impl Omp {
                     "questions":{"category":{"type":"choice","instructions":CHOOSE,"criteria":options}}})
             })
             .collect();
-        let replies = self.gateway.call("/v1/systemone", bodies)?;
+        let replies = match self.gateway.call("/v1/systemone", bodies) {
+            Ok(replies) => replies,
+            Err(error) => {
+                let reason = Unavailable(format!("{error:#}"));
+                return questions
+                    .iter()
+                    .map(|_| Err(reason.clone().into()))
+                    .collect();
+            }
+        };
         // The gateway answers 404 when no judge matches the name.
         if replies.iter().all(|reply| reply.status == 404) {
             let model = match self.categories.as_str() {
                 "@judge" => self.names.clone(),
                 model => model.to_owned(),
             };
-            eprintln!(
-                "omp has no judge model for {:?}; {model} picks the categories instead",
-                self.categories
-            );
-            self.instead_of_judge = Some(model);
-            return Ok(self.choose(questions));
+            self.instead_of_judge.get_or_init(|| {
+                eprintln!(
+                    "omp has no judge model for {:?}; {model} picks the categories instead",
+                    self.categories
+                );
+                model
+            });
+            return self.choose(questions);
         }
-        Ok(questions
+        questions
             .iter()
             .zip(replies)
             .map(|(question, reply)| {
@@ -246,7 +290,7 @@ impl Omp {
                 );
                 Ok(path.to_owned())
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -256,16 +300,12 @@ impl Models for Omp {
         self.chat(&model, prompt)
     }
     fn choose(&mut self, questions: &[Question]) -> Vec<Result<String>> {
-        if let Some(model) = self.instead_of_judge.clone() {
-            return questions
-                .iter()
-                .map(|question| choose_by_chat(&mut |prompt| self.chat(&model, prompt), question))
-                .collect();
+        if let Some(model) = self.instead_of_judge.get().cloned() {
+            return until_unavailable(questions, |question| {
+                choose_by_chat(&mut |prompt| self.chat(&model, prompt), question)
+            });
         }
-        self.judge(questions).unwrap_or_else(|error| {
-            let reason = format!("{error:#}");
-            questions.iter().map(|_| Err(eyre!("{reason}"))).collect()
-        })
+        self.judge(questions)
     }
 }
 
@@ -275,7 +315,12 @@ struct Item {
     needs_category: bool,
 }
 
-pub fn run(db: &Connection, cfg: &Config, limit: u32) -> Result<()> {
+pub fn run(db: &Connection, cfg: &Config, limit: u32, jobs: Option<u8>) -> Result<()> {
+    ensure!(
+        jobs.is_none() || cfg.harness == Harness::Omp,
+        "--jobs works only with harness \"omp\"; {} handles one request at a time",
+        cfg.harness
+    );
     db.execute_batch("CREATE TABLE IF NOT EXISTS enrich_failures(item INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,attempts INTEGER NOT NULL);")?;
     let work = pending(db, cfg, limit)?;
     if work.is_empty() {
@@ -283,8 +328,11 @@ pub fn run(db: &Connection, cfg: &Config, limit: u32) -> Result<()> {
         return Ok(());
     }
     match cfg.harness {
-        Harness::Omp => enrich(db, &work, &mut Omp::start(cfg)?),
-        Harness::Pi | Harness::OpenCode => enrich(db, &work, &mut Worker::start(cfg)?),
+        Harness::Omp => {
+            let jobs = usize::from(jobs.unwrap_or(JOBS)).min(work.len().div_ceil(BATCH));
+            enrich(db, &work, &mut vec![Omp::start(cfg)?; jobs])
+        }
+        Harness::Pi | Harness::OpenCode => enrich(db, &work, &mut [Worker::start(cfg)?]),
     }
 }
 
@@ -305,34 +353,59 @@ fn pending(db: &Connection, cfg: &Config, limit: u32) -> Result<Vec<Item>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn enrich(db: &Connection, work: &[Item], models: &mut dyn Models) -> Result<()> {
+/// Works on one batch per entry of `models` at a time, and saves each batch when it is ready.
+fn enrich<M: Models + Send>(db: &Connection, work: &[Item], models: &mut [M]) -> Result<()> {
     let tree = taxonomy::load(db)?;
+    let batches = Mutex::new(work.chunks(BATCH));
+    let stop = AtomicBool::new(false);
     let mut done = 0;
     let mut failed = 0;
-    for batch in work.chunks(BATCH) {
-        let mut results = name(batch, models);
-        categorize(&tree, batch, &mut results, models);
-        let before = done;
-        let mut failures = 0;
-        for (item, result) in batch.iter().zip(results) {
-            match result {
-                Ok((product, category)) => {
-                    db.execute("UPDATE items SET english=?,maker=?,model=?,classified_by=CASE WHEN category IS NULL THEN 'llm' ELSE classified_by END,category=coalesce(category,?) WHERE id=? AND english IS NULL",params![product.english,product.maker,product.model,category,item.id.0])?;
-                    db.execute("DELETE FROM enrich_failures WHERE item=?", [item.id.0])?;
-                    println!("Enriched item {}: {}", item.id.0, product.english);
-                    done += 1;
+    let mut stopped = None;
+    std::thread::scope(|scope| {
+        let (sender, results) = mpsc::channel();
+        for models in models {
+            let (sender, tree, batches, stop) = (sender.clone(), &tree, &batches, &stop);
+            scope.spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let next = batches.lock().expect("taking a batch cannot panic").next();
+                    let Some(batch) = next else { break };
+                    let mut results = name(batch, models);
+                    categorize(tree, batch, &mut results, models);
+                    // Set here, so that this thread cannot start another batch first.
+                    if results.iter().any(|r| unavailable(r).is_some())
+                        || hopeless(batch, results.iter().filter(|r| r.is_err()).count())
+                    {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    // Fails if saving failed, which ends the run.
+                    if sender.send((batch, results)).is_err() {
+                        break;
+                    }
                 }
-                Err(error) => {
-                    db.execute("INSERT INTO enrich_failures VALUES(?,1) ON CONFLICT DO UPDATE SET attempts=attempts+1",[item.id.0])?;
-                    eprintln!("Item {} not enriched: {error:#}", item.id.0);
-                    failures += 1;
-                }
+            });
+        }
+        drop(sender);
+        // After a stop, this still saves the batches that were under way.
+        for (batch, results) in results {
+            let down = results.iter().find_map(unavailable);
+            let (saved, failures) = save(db, batch, results).inspect_err(|_| {
+                stop.store(true, Ordering::Relaxed);
+            })?;
+            done += saved;
+            failed += failures;
+            if let Some(reason) = down {
+                stopped.get_or_insert(reason.0);
+            } else if hopeless(batch, failures) {
+                stopped.get_or_insert(format!("a whole batch of {failures} items failed"));
             }
         }
-        failed += failures;
-        if done == before && failures >= MAX_FAILURES_IN_A_ROW {
-            bail!("stopped because a whole batch of {failures} items failed; {done} enriched");
-        }
+        Ok::<_, eyre::Report>(())
+    })?;
+    if let Some(reason) = stopped {
+        bail!(
+            "stopped after enriching {}: {reason}. Run enrich again to continue",
+            plural(done, "item")
+        );
     }
     let left: u32 = db.query_row(
         "SELECT count(*) FROM items WHERE english IS NULL",
@@ -346,6 +419,37 @@ fn enrich(db: &Connection, work: &[Item], models: &mut dyn Models) -> Result<()>
         plural(failed, "item")
     );
     Ok(())
+}
+
+/// Whether so much failed that the model, not the items, must be at fault.
+fn hopeless(batch: &[Item], failures: usize) -> bool {
+    failures == batch.len() && failures >= MAX_FAILURES_IN_A_ROW
+}
+
+/// Saves a batch and returns how many of its items were enriched and how many failed.
+/// Items that no model was available for count as neither, and keep their place in the queue.
+fn save(db: &Connection, batch: &[Item], results: Vec<Enriched>) -> Result<(usize, usize)> {
+    let mut saved = 0;
+    let mut failures = 0;
+    for (item, result) in batch.iter().zip(results) {
+        if unavailable(&result).is_some() {
+            continue;
+        }
+        match result {
+            Ok((product, category)) => {
+                db.execute("UPDATE items SET english=?,maker=?,model=?,classified_by=CASE WHEN category IS NULL THEN 'llm' ELSE classified_by END,category=coalesce(category,?) WHERE id=? AND english IS NULL",params![product.english,product.maker,product.model,category,item.id.0])?;
+                db.execute("DELETE FROM enrich_failures WHERE item=?", [item.id.0])?;
+                println!("Enriched item {}: {}", item.id.0, product.english);
+                saved += 1;
+            }
+            Err(error) => {
+                db.execute("INSERT INTO enrich_failures VALUES(?,1) ON CONFLICT DO UPDATE SET attempts=attempts+1",[item.id.0])?;
+                eprintln!("Item {} not enriched: {error:#}", item.id.0);
+                failures += 1;
+            }
+        }
+    }
+    Ok((saved, failures))
 }
 
 type Enriched = Result<(Product, Option<String>)>;
@@ -367,7 +471,17 @@ fn name(batch: &[Item], models: &mut dyn Models) -> Vec<Enriched> {
         .collect();
     let request = json!({"task":format!("{NAME} Return only a JSON array with one object per item, with keys id, english, maker, model. Copy each id from its item."),"items":items});
     let mut named: Vec<Option<Product>> = batch.iter().map(|_| None).collect();
-    let reply = models.ask(&request.to_string()).unwrap_or_default();
+    let reply = models.ask(&request.to_string());
+    if let Some(reason) = unavailable(&reply) {
+        return batch.iter().map(|_| Err(reason.clone().into())).collect();
+    }
+    let reply = reply.unwrap_or_else(|error| {
+        eprintln!(
+            "Naming {} at once failed, so each is asked for separately: {error:#}",
+            plural(batch.len(), "item")
+        );
+        String::new()
+    });
     for value in serde_json::from_str::<Vec<Value>>(&reply).unwrap_or_default() {
         if let Ok(answer) = serde_json::from_value::<Named>(value)
             && answer.product.check().is_ok()
@@ -378,12 +492,17 @@ fn name(batch: &[Item], models: &mut dyn Models) -> Vec<Enriched> {
     }
     let mut any = named.iter().any(Option::is_some);
     let mut failures = 0;
+    let mut down: Option<Unavailable> = None;
     named
         .into_iter()
         .zip(batch)
         .map(|(product, item)| {
+            // Names already received are kept even if the model is unavailable by now.
             if let Some(product) = product {
                 return Ok((product, None));
+            }
+            if let Some(reason) = &down {
+                bail!(reason.clone());
             }
             // With nothing but failures the model is at fault, so stop asking.
             ensure!(
@@ -396,6 +515,7 @@ fn name(batch: &[Item], models: &mut dyn Models) -> Vec<Enriched> {
                 request,
                 |product: &Product, _| product.check(),
             );
+            down = unavailable(&result);
             any |= result.is_ok();
             failures += 1;
             result.map(|product| (product, None))
@@ -431,6 +551,7 @@ fn categorize(tree: &Tree, batch: &[Item], results: &mut [Enriched], models: &mu
             .unzip();
         let answers = models.choose(&questions);
         drop(questions);
+        let down = answers.iter().find_map(unavailable);
         let mut next = Vec::new();
         for (((i, parent), complete), answer) in open.into_iter().zip(complete).zip(answers) {
             match answer {
@@ -447,6 +568,13 @@ fn categorize(tree: &Tree, batch: &[Item], results: &mut [Enriched], models: &mu
                 }
                 Err(error) => results[i] = Err(error.wrap_err("picking a category")),
             }
+        }
+        if let Some(reason) = down {
+            // Only half classified, so these are left for the next run too.
+            for (i, _) in next {
+                results[i] = Err(reason.clone().into());
+            }
+            break;
         }
         open = next;
     }
@@ -518,6 +646,8 @@ mod tests {
     struct Fake {
         asked: Vec<Value>,
         down: bool,
+        /// The provider refuses every naming request after this many.
+        refuse_after: Option<usize>,
     }
 
     /// Fails for titles starting with "bad", leaves "skip" out of batches, and picks
@@ -527,6 +657,9 @@ mod tests {
             let request: Value = serde_json::from_str(prompt)?;
             self.asked.push(request.clone());
             ensure!(!self.down, "signed out");
+            if self.refuse_after.is_some_and(|n| self.asked.len() > n) {
+                bail!(Unavailable("omp answered 429: slow down".into()));
+            }
             let named = |title: &Value| json!({"english":format!("{} thing", title.as_str().unwrap()),"maker":null,"model":null});
             let bad = |title: &Value| title.as_str().unwrap().starts_with("bad");
             if let Some(items) = request["items"].as_array() {
@@ -557,6 +690,9 @@ mod tests {
                 .iter()
                 .map(|q| {
                     assert!(q.options.len() <= MAX_OPTIONS);
+                    if q.title == "busy" {
+                        bail!(Unavailable("omp answered 503: judge is busy".into()));
+                    }
                     let mut options = q.options.iter().map(|(path, _)| *path);
                     match q.title {
                         "vague" => options.next_back(),
@@ -572,7 +708,74 @@ mod tests {
     fn run_fake(db: &Connection, limit: u32, fake: &mut Fake) -> Result<()> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS enrich_failures(item INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,attempts INTEGER NOT NULL);")?;
         let work = pending(db, &Config::default(), limit)?;
-        enrich(db, &work, fake)
+        enrich(db, &work, std::slice::from_mut(fake))
+    }
+
+    #[test]
+    fn parallel_batches_are_each_done_once_and_a_failing_model_keeps_what_others_did() {
+        let titles: Vec<_> = (0..BATCH * 5).map(|n| n.to_string()).collect();
+        let db = ledger(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+        db.execute_batch("CREATE TABLE enrich_failures(item INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,attempts INTEGER NOT NULL);").unwrap();
+        let count = || -> i64 {
+            db.query_row(
+                "SELECT count(*) FROM items WHERE english=title||' thing' AND category IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let work = pending(&db, &Config::default(), 40).unwrap();
+        let mut models = [Fake::default(), Fake::default(), Fake::default()];
+        enrich(&db, &work, &mut models).unwrap();
+        assert_eq!(count(), 40);
+        assert_eq!(models.iter().map(|m| m.asked.len()).sum::<usize>(), 2);
+
+        let work = pending(&db, &Config::default(), 100).unwrap();
+        let down = Fake {
+            down: true,
+            ..Fake::default()
+        };
+        let mut models = [down, Fake::default()];
+        let result = enrich(&db, &work, &mut models);
+        let named = (models[1].asked.len() * BATCH) as i64;
+        assert_eq!(count(), 40 + named);
+        assert_eq!(result.is_err(), !models[0].asked.is_empty());
+    }
+
+    #[test]
+    fn a_refusing_provider_stops_the_run_without_retries_or_marking_items() {
+        let marked = |db: &Connection| -> i64 {
+            db.query_row("SELECT count(*) FROM enrich_failures", [], |r| r.get(0))
+                .unwrap()
+        };
+        let titles: Vec<_> = (0..BATCH * 3).map(|n| n.to_string()).collect();
+        let db = ledger(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut fake = Fake {
+            refuse_after: Some(1),
+            ..Fake::default()
+        };
+        let error = run_fake(&db, 100, &mut fake).unwrap_err().to_string();
+        assert!(error.contains("20 items: omp answered 429"), "{error}");
+        assert_eq!((fake.asked.len(), marked(&db)), (2, 0));
+
+        // Refused while asking again about "skip" and "bad": what is ready is kept.
+        let db = ledger(&["a", "skip", "bad"]);
+        let mut fake = Fake {
+            refuse_after: Some(1),
+            ..Fake::default()
+        };
+        assert!(run_fake(&db, 25, &mut fake).is_err());
+        assert_eq!((fake.asked.len(), marked(&db)), (2, 0));
+        assert!(saved(&db, "a").1.is_some());
+
+        // Refused by the judge: no item is saved half classified.
+        let db = ledger(&["busy", "b"]);
+        let error = run_fake(&db, 25, &mut Fake::default()).unwrap_err();
+        assert!(error.to_string().contains("503"), "{error}");
+        assert_eq!(marked(&db), 0);
+        for title in ["busy", "b"] {
+            assert_eq!(saved(&db, title), (None, None));
+        }
     }
 
     #[test]

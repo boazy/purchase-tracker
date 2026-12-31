@@ -2,7 +2,7 @@
 //! using the credentials and model roles of the installed omp.
 
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{collections::HashMap, io::Write};
@@ -10,7 +10,9 @@ use std::{collections::HashMap, io::Write};
 use eyre::{Result, WrapErr, bail, eyre};
 use serde_json::{Value, json};
 
-use crate::rpc::{Frame, preview, spawn_frame_reader, spawn_stderr_tail, wait_bounded};
+use crate::rpc::{
+    Frame, Unavailable, preview, spawn_frame_reader, spawn_stderr_tail, wait_bounded,
+};
 
 const STARTUP: Duration = Duration::from_secs(60);
 /// One `call`, however many requests it holds.
@@ -23,7 +25,8 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// The body of a successful reply, or the reason it failed.
+    /// The body of a successful reply, or the reason it failed. That is [`Unavailable`]
+    /// unless the status can be due to what this request contained.
     pub fn into_body(self) -> Result<Value> {
         if self.status == 200 {
             return Ok(self.body);
@@ -31,18 +34,27 @@ impl Reply {
         let reason = self.body["error"]["message"]
             .as_str()
             .map_or_else(|| self.body.to_string(), str::to_owned);
-        bail!("omp answered {}: {}", self.status, preview(&reason))
+        let reason = format!("omp answered {}: {}", self.status, preview(&reason));
+        match self.status {
+            400 | 413 | 422 => bail!(reason),
+            _ => bail!(Unavailable(reason)),
+        }
     }
 }
 
+/// Where to send each reply, by request ID; or why no more replies will come.
+type Waiting = Result<HashMap<u64, Sender<(u64, Reply)>>, String>;
+
+/// Threads may share one gateway: `call` does not hold up calls from other threads.
 pub struct Gateway {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    frames: Receiver<Frame>,
+    child: Mutex<Child>,
+    stdin: Mutex<(u64, Option<ChildStdin>)>,
+    waiting: Arc<Mutex<Waiting>>,
     stderr: Arc<Mutex<Vec<u8>>>,
-    next_id: u64,
     _dir: tempfile::TempDir,
 }
+
+const POISONED: &str = "no thread panics while holding a gateway lock";
 
 impl Gateway {
     pub fn start() -> Result<Self> {
@@ -65,86 +77,87 @@ impl Gateway {
             child.stderr.take().expect("stderr is piped"),
             Arc::clone(&stderr),
         );
-        let mut gateway = Self {
-            stdin: child.stdin.take(),
-            frames: spawn_frame_reader(child.stdout.take().expect("stdout is piped")),
-            child,
+        let frames = spawn_frame_reader(child.stdout.take().expect("stdout is piped"));
+        let gateway = Self {
+            stdin: Mutex::new((0, child.stdin.take())),
+            child: Mutex::new(child),
+            waiting: Arc::new(Mutex::new(Ok(HashMap::new()))),
             stderr,
-            next_id: 0,
             _dir: dir,
         };
-        let ready = gateway
-            .frame(Instant::now() + STARTUP)
-            .wrap_err("`omp auth-gateway stdio` did not start; `omp update` may help")?;
+        let ready = match frames.recv_timeout(STARTUP) {
+            Ok(frame) => parse(frame).map_err(|reason| eyre!(reason)),
+            Err(RecvTimeoutError::Timeout) => Err(eyre!(
+                "timed out waiting for omp{}",
+                gateway.stderr_suffix()
+            )),
+            Err(RecvTimeoutError::Disconnected) => Err(gateway.stopped(STOPPED)),
+        }
+        .wrap_err("`omp auth-gateway stdio` did not start; `omp update` may help")?;
         if ready["ready"] != true {
             bail!(
                 "unexpected first line from omp: {}",
                 preview(&ready.to_string())
             );
         }
+        let waiting = Arc::clone(&gateway.waiting);
+        std::thread::spawn(move || deliver(&frames, &waiting));
         Ok(gateway)
     }
 
     /// Sends all `bodies` at once and returns their replies in the same order.
-    pub fn call(&mut self, path: &str, bodies: Vec<Value>) -> Result<Vec<Reply>> {
+    pub fn call(&self, path: &str, bodies: Vec<Value>) -> Result<Vec<Reply>> {
         let deadline = Instant::now() + CALL;
-        let first = self.next_id;
         let count = bodies.len();
-        self.next_id += count as u64;
-        for (id, body) in (first..).zip(bodies) {
-            let mut line = serde_json::to_vec(&json!({"id":id,"path":path,"body":body}))?;
-            line.push(b'\n');
-            let stdin = self.stdin.as_mut().expect("stdin is open until drop");
-            if let Err(error) = stdin.write_all(&line) {
-                return Err(eyre!(error).wrap_err(format!(
-                    "writing to the omp gateway{}",
-                    self.stderr_suffix()
-                )));
+        let (sender, receiver) = channel();
+        let first = {
+            let mut stdin = self.stdin.lock().expect(POISONED);
+            let first = stdin.0;
+            stdin.0 += count as u64;
+            match &mut *self.waiting.lock().expect(POISONED) {
+                Ok(waiting) => {
+                    waiting.extend((first..stdin.0).map(|id| (id, sender.clone())));
+                }
+                Err(reason) => return Err(self.stopped(reason)),
+            }
+            let pipe = stdin.1.as_mut().expect("stdin is open until drop");
+            for (id, body) in (first..).zip(bodies) {
+                let mut line = serde_json::to_vec(&json!({"id":id,"path":path,"body":body}))?;
+                line.push(b'\n');
+                if let Err(error) = pipe.write_all(&line) {
+                    return Err(self.stopped(&format!("writing to the omp gateway: {error}")));
+                }
+            }
+            first
+        };
+        // Only the reader's copies are left, so the channel closes if the gateway stops.
+        drop(sender);
+        let mut replies: Vec<Option<Reply>> = (0..count).map(|_| None).collect();
+        for _ in 0..count {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left) {
+                Ok((id, reply)) => replies[(id - first) as usize] = Some(reply),
+                Err(RecvTimeoutError::Timeout) => {
+                    bail!("timed out waiting for omp{}", self.stderr_suffix())
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    let waiting = self.waiting.lock().expect(POISONED);
+                    let reason = waiting.as_ref().err().map_or(STOPPED, String::as_str);
+                    return Err(self.stopped(reason));
+                }
             }
         }
-        let mut replies = HashMap::new();
-        while replies.len() < count {
-            let mut frame = self.frame(deadline)?;
-            // Late replies to a call that timed out have earlier IDs.
-            let Some(id) = frame["id"].as_u64().filter(|id| *id >= first) else {
-                continue;
-            };
-            replies.insert(
-                id,
-                Reply {
-                    status: frame["status"].as_u64().unwrap_or(0),
-                    body: frame["body"].take(),
-                },
-            );
-        }
-        (first..self.next_id)
-            .map(|id| {
-                replies
-                    .remove(&id)
-                    .ok_or_else(|| eyre!("omp answered a request that was not sent"))
-            })
-            .collect()
+        // Each ID is delivered once, so `count` deliveries fill every place.
+        Ok(replies.into_iter().flatten().collect())
     }
 
-    fn frame(&mut self, deadline: Instant) -> Result<Value> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match self.frames.recv_timeout(left) {
-            Ok(Frame::Line(line)) => serde_json::from_slice(&line).wrap_err_with(|| {
-                format!(
-                    "omp gateway wrote a line that is not JSON: {}",
-                    preview(&String::from_utf8_lossy(&line))
-                )
-            }),
-            Ok(Frame::Error(error)) => bail!("reading from the omp gateway: {error}"),
-            Err(RecvTimeoutError::Timeout) => {
-                bail!("timed out waiting for omp{}", self.stderr_suffix())
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                // Lets the last of stderr arrive.
-                wait_bounded(&mut self.child, Duration::from_secs(1));
-                bail!("the omp gateway stopped{}", self.stderr_suffix())
-            }
-        }
+    fn stopped(&self, reason: &str) -> eyre::Report {
+        // Lets the last of stderr arrive.
+        wait_bounded(
+            &mut self.child.lock().expect(POISONED),
+            Duration::from_secs(1),
+        );
+        eyre!("{reason}{}", self.stderr_suffix())
     }
 
     fn stderr_suffix(&self) -> String {
@@ -156,12 +169,55 @@ impl Gateway {
     }
 }
 
+const STOPPED: &str = "the omp gateway stopped";
+
+fn parse(frame: Frame) -> Result<Value, String> {
+    match frame {
+        Frame::Line(line) => serde_json::from_slice(&line).map_err(|error| {
+            format!(
+                "omp gateway wrote a line that is not JSON ({error}): {}",
+                preview(&String::from_utf8_lossy(&line))
+            )
+        }),
+        Frame::Error(error) => Err(format!("reading from the omp gateway: {error}")),
+    }
+}
+
+/// Hands each reply to the call waiting for it, until the gateway stops.
+fn deliver(frames: &Receiver<Frame>, waiting: &Mutex<Waiting>) {
+    let reason = loop {
+        let Ok(frame) = frames.recv() else {
+            break STOPPED.to_owned();
+        };
+        let mut frame = match parse(frame) {
+            Ok(frame) => frame,
+            Err(reason) => break reason,
+        };
+        let sender = match (frame["id"].as_u64(), &mut *waiting.lock().expect(POISONED)) {
+            (Some(id), Ok(waiting)) => waiting.remove(&id).map(|sender| (id, sender)),
+            _ => None,
+        };
+        if let Some((id, sender)) = sender {
+            let reply = Reply {
+                status: frame["status"].as_u64().unwrap_or(0),
+                body: frame["body"].take(),
+            };
+            // Fails if the call has timed out.
+            let _ = sender.send((id, reply));
+        }
+    };
+    *waiting.lock().expect(POISONED) = Err(reason);
+}
+
 impl Drop for Gateway {
     fn drop(&mut self) {
-        drop(self.stdin.take());
-        if wait_bounded(&mut self.child, SHUTDOWN).is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        // Never panic here: a poisoned lock still holds the process to stop.
+        let stdin = self.stdin.get_mut().unwrap_or_else(|e| e.into_inner());
+        drop(stdin.1.take());
+        let child = self.child.get_mut().unwrap_or_else(|e| e.into_inner());
+        if wait_bounded(child, SHUTDOWN).is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -178,7 +234,7 @@ mod tests {
 
     #[test]
     fn replies_are_matched_to_requests_and_a_stopped_gateway_says_why() {
-        let mut gateway = script(
+        let gateway = script(
             r#"echo '{"ready":true}'; read a; read b
             echo '{"id":1,"status":404,"body":{"error":{"message":"no such model"}}}'
             echo '{"id":0,"status":200,"body":"first"}'
@@ -196,5 +252,29 @@ mod tests {
             .to_string();
         assert!(error.contains("signed out"), "{error}");
         assert!(script("echo 'Unknown action' >&2").is_err());
+    }
+
+    #[test]
+    fn a_slow_call_does_not_hold_up_another() {
+        // Answers the first request only after the second one's reply was used.
+        let gateway = script(
+            r#"echo '{"ready":true}'; read a; read b
+            echo '{"id":1,"status":200,"body":"fast"}'; read c
+            echo '{"id":0,"status":200,"body":"slow"}'; echo '{"id":2,"status":200,"body":"last"}'; read d"#,
+        )
+        .unwrap();
+        let ask = |n| {
+            let reply = gateway.call("/x", vec![json!(n)]).unwrap().remove(0);
+            reply.into_body().unwrap()
+        };
+        std::thread::scope(|scope| {
+            let slow = scope.spawn(|| ask(0));
+            while gateway.stdin.lock().unwrap().0 == 0 {
+                std::thread::yield_now();
+            }
+            assert_eq!(ask(1), "fast");
+            assert_eq!(ask(2), "last");
+            assert_eq!(slow.join().unwrap(), "slow");
+        });
     }
 }

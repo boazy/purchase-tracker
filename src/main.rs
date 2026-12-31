@@ -65,6 +65,9 @@ enum Command {
     Enrich {
         #[arg(long, default_value_t = 25)]
         limit: u32,
+        /// Batches of 20 items to work on at a time, with omp only [default: 8]
+        #[arg(long, short, value_parser = clap::value_parser!(u8).range(1..=32))]
+        jobs: Option<u8>,
     },
     /// Manage Gmail accounts and scan them for purchases
     #[command(subcommand)]
@@ -183,7 +186,7 @@ fn main() -> Result<()> {
             search,
             limit,
         } => enrich::analyze(&db, &cfg, &question, &search, limit)?,
-        Command::Enrich { limit } => enrich::run(&db, &cfg, limit)?,
+        Command::Enrich { limit, jobs } => enrich::run(&db, &cfg, limit, jobs)?,
         Command::Mail(action) => match action {
             MailAction::Search {
                 account,

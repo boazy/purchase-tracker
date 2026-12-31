@@ -224,25 +224,27 @@ impl Worker {
     }
 
     /// Sends `prompt` in a fresh session and returns the assistant's final text.
+    /// Transport failures are reported as [`Unavailable`].
     ///
     /// Model-side failures (provider errors, truncation, empty replies) leave
     /// the worker usable. Transport failures (timeout, child exit, protocol
     /// violations) stop the child, and every later call fails.
     pub fn ask(&mut self, prompt: &str) -> Result<String> {
         if let Some(reason) = &self.broken {
-            bail!(
+            bail!(Unavailable(format!(
                 "{} worker is unavailable after an earlier failure: {reason}",
                 self.name
-            );
+            )));
         }
         match self.try_ask(prompt) {
             Ok(text) => Ok(text),
             Err(Failure::Turn(error)) => Err(error),
             Err(Failure::Fatal(error)) => {
-                self.broken = Some(format!("{error:#}"));
+                let reason = format!("{error:#}");
+                self.broken = Some(reason.clone());
                 let _ = self.child.kill();
                 let _ = self.child.wait();
-                Err(error)
+                Err(Unavailable(reason).into())
             }
         }
     }
@@ -454,6 +456,19 @@ enum Failure {
     /// The child is in an unknown state and must not be reused.
     Fatal(eyre::Report),
 }
+
+/// No model could be asked: the harness stopped, or the provider refused the request
+/// whatever it contained. Asking again at once is pointless.
+#[derive(Clone, Debug)]
+pub struct Unavailable(pub String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
 
 pub(crate) enum Frame {
     Line(Vec<u8>),

@@ -180,6 +180,8 @@ purchases ask --search 電池 'Which batteries do I buy most often?'
 
 With OMP, `enrich` uses two models: your default model names the products, 20 per request, and OMP's `judge` model picks each category. If OMP has no judge model, the naming model picks the category too. Pi and OpenCode use one model for both.
 
+With OMP, `enrich` works on 8 batches of 20 items at a time and saves each batch when it is ready. `--jobs 16` is faster. Use a lower number if your provider reports a rate limit. If OMP or your provider refuses a request, for example because of a rate limit or an expired login, `enrich` stops and says why. Run it again to continue. Pi and OpenCode work on one batch at a time.
+
 The default hierarchy has 755 specific categories, grouped under broader ones. `purchases categories` prints it. `purchases reclassify` changes it and moves existing items by rules, showing a preview unless you add `--apply`.
 
 ## Daily sync
