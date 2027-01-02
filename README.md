@@ -325,6 +325,12 @@ mise run bump minor             # or major, or patch
 
 The pushed tag starts a GitHub Actions job that builds the macOS and Linux archives with GoReleaser. The job publishes them with that version's changelog entry as the release notes. To build the archives locally without publishing, run `mise run snapshot` on macOS.
 
+If the job did not start for a tag, start it by hand:
+
+```bash
+gh workflow run release.yml -f tag=vX.Y.Z
+```
+
 ## License
 
 [MIT](LICENSE)
