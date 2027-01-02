@@ -1,6 +1,12 @@
 # Changelog
 
 
+## [0.2.2](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.2) - 2027-01-02
+
+- Let a judge model pick the emails worth reading
+- Scan the visible text of HTML emails, not their styling
+
+
 ## [0.2.1](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.1) - 2027-01-02
 
 - Continue a Gmail backlog where the last scan stopped
