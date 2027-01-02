@@ -1,6 +1,16 @@
 # Changelog
 
 
+## [0.2.1](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.1) - 2027-01-02
+
+- Continue a Gmail backlog where the last scan stopped
+- Skip order emails from registered stores when scanning Gmail
+- Say that recent orders were checked, not read, after a regular sync
+- Keep the last sync date when signing in to a store again
+- Renew an expired Yahoo session during a sync instead of failing
+- Allow starting the release job by hand for an existing tag
+
+
 ## [0.2.0](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.0) - 2027-01-02
 
 - License under MIT
