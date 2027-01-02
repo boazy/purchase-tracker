@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+project_name: purchases
+
+# Run on macOS: the macOS builds link Apple's Security framework, which needs Xcode's SDK.
+builds:
+  - id: macos
+    builder: rust
+    command: build
+    flags: [--release, --locked]
+    targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+  - id: linux
+    builder: rust
+    command: zigbuild
+    flags: [--release, --locked]
+    targets:
+      - aarch64-unknown-linux-musl
+      - x86_64-unknown-linux-musl
+
+archives:
+  - files:
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  # Lets a failed release job be run again.
+  replace_existing_artifacts: true

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Build and publish the tagged commit to GitHub (run by CI)"
+set -euo pipefail
+
+tag=$(git describe --exact-match --tags HEAD)
+version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+if [[ "$tag" != "v$version" ]]; then
+    echo "release: tag $tag does not match version $version in Cargo.toml" >&2
+    exit 1
+fi
+
+notes=$(mktemp)
+trap 'rm -f "$notes"' EXIT
+mise run release-notes "$version" >"$notes"
+goreleaser release --clean --release-notes "$notes"

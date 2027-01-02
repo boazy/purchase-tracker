@@ -25,7 +25,6 @@ Development and testing happen on macOS. The code also supports Linux, but that 
 
 You need:
 
-- Rust 1.89 or later
 - Node.js 20 or later, with npm
 - Google Chrome
 
@@ -35,6 +34,14 @@ Some features need more:
 - `update photos` needs `curl` and ImageMagick 7 (`magick`) with AVIF support.
 - `skills install` needs Node.js 22.20 or later, and Git.
 - Model features use [OMP](https://github.com/can1357/oh-my-pi) by default, or Pi or OpenCode.
+
+Install the latest release with [mise](https://mise.jdx.dev):
+
+```bash
+mise use -g github:boazy/purchase-tracker
+```
+
+You can also download an archive for macOS or Linux from the [releases page](https://github.com/boazy/purchase-tracker/releases), or build from source with Rust 1.89 or later:
 
 ```bash
 cargo install --locked --git https://github.com/boazy/purchase-tracker
@@ -301,3 +308,19 @@ npm test                              # store pages, in headless Chrome
 ```
 
 Each store is read by one file, such as `src/rakuten.js`. The tests use sample pages and never contact a store.
+
+`mise run check` runs all of these checks and the secret scan. It needs [mise](https://mise.jdx.dev), which installs the pinned Rust and release tools. Run `mise trust` once in the repository first.
+
+### Release
+
+Releasing needs [Jujutsu](https://jj-vcs.dev) (`jj`), an empty working-copy commit, and permission to push to `main`.
+
+```bash
+mise run changelog              # list changes since the last release
+mise run bump minor --dry-run   # show the new version and its changelog entry
+mise run bump minor             # or major, or patch
+```
+
+`bump` runs the checks, updates the version and `CHANGELOG.md`, and commits the result as `Release vX.Y.Z`. It then moves `main` to that commit, tags it, and **pushes both, along with any unpushed commits before it**. The changelog lists the first line of each commit. Add `--edit` to revise the entry before it is committed.
+
+The pushed tag starts a GitHub Actions job that builds the macOS and Linux archives with GoReleaser. The job publishes them with that version's changelog entry as the release notes. To build the archives locally without publishing, run `mise run snapshot` on macOS.

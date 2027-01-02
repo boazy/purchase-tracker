@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Print the CHANGELOG.md section of a version"
+#USAGE arg "<version>" help="Version without the leading v"
+set -euo pipefail
+
+notes=$(awk -v heading="## [${usage_version:?}]" '
+    /^## / { found = index($0, heading) == 1; next }
+    found
+' CHANGELOG.md)
+if [[ -z "${notes//[[:space:]]/}" ]]; then
+    echo "release-notes: CHANGELOG.md has no entries for $usage_version" >&2
+    exit 1
+fi
+printf '%s\n' "$notes"

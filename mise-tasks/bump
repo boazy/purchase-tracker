@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+#MISE description="Bump the version, update the changelog, then commit, tag and push the release"
+#USAGE arg "<level>" help="Which part of the version to increase" {
+#USAGE   choices "major" "minor" "patch"
+#USAGE }
+#USAGE flag "-n --dry-run" help="Show the new version and changelog entry without changing anything"
+#USAGE flag "-e --edit" help="Open CHANGELOG.md in $EDITOR before committing"
+set -euo pipefail
+
+die() {
+    echo "bump: $*" >&2
+    exit 1
+}
+
+matches() {
+    [[ -n "$(jj log --no-graph -r "$1" -T 'commit_id ++ "\n"')" ]]
+}
+
+files=(Cargo.toml Cargo.lock CHANGELOG.md)
+current=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+[[ "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "unsupported version '$current' in Cargo.toml"
+major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+case "${usage_level:?}" in
+    major) next="$((major + 1)).0.0" ;;
+    minor) next="$major.$((minor + 1)).0" ;;
+    patch) next="$major.$minor.$((patch + 1))" ;;
+esac
+tag="v$next"
+
+if [[ "${usage_dry_run:-false}" == true ]]; then
+    echo "$current -> $next"
+    echo
+    git-cliff --unreleased --tag "$tag" --strip all
+    exit
+fi
+
+jj git fetch --remote origin
+matches '@ & empty() & description(exact:"")' ||
+    die "the working copy has changes or a description; finish it and run 'jj new' first"
+! matches '(main | main@origin) ~ ::@-' ||
+    die "main has commits that are not in this line of work; rebase onto it first"
+! matches 'main@origin..@- & (description(exact:"") | conflicts())' ||
+    die "a commit to be released has no description or has conflicts"
+[[ -z "$(jj tag list "$tag")" ]] || die "tag $tag already exists"
+entries=$(git-cliff --unreleased --strip all)
+[[ "$entries" == *$'\n- '* ]] || die "no changes since the last release"
+
+mise run check
+
+trap 'jj restore "${files[@]}"; echo "bump: failed; restored ${files[*]}" >&2' ERR
+sed -i.bak "s/^version = \"$current\"\$/version = \"$next\"/" Cargo.toml
+rm Cargo.toml.bak
+cargo update --workspace --offline
+git-cliff --unreleased --tag "$tag" --prepend CHANGELOG.md
+if [[ "${usage_edit:-false}" == true ]]; then
+    ${VISUAL:-${EDITOR:-vi}} CHANGELOG.md
+fi
+mise run release-notes "$next" >/dev/null
+jj commit -m "Release $tag" "${files[@]}"
+trap - ERR
+
+jj bookmark set main -r @-
+jj tag set "$tag" -r @-
+push=(jj git push --remote origin --bookmark main --tag "$tag")
+"${push[@]}" || die "$tag is committed and tagged locally but not pushed; retry with: ${push[*]}"
+echo "Pushed $tag. GitHub Actions builds and publishes the release."

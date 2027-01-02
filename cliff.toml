@@ -1,0 +1,23 @@
+[changelog]
+header = """
+# Changelog
+
+"""
+body = """
+## [{{ version | default(value="Unreleased") | trim_start_matches(pat="v") }}]\
+{% if version %}(https://github.com/boazy/purchase-tracker/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}{% endif %}
+
+{% for commit in commits | reverse -%}
+- {{ commit.message | split(pat="\n") | first | trim }}
+{% endfor %}
+"""
+trim = false
+
+[git]
+conventional_commits = false
+filter_unconventional = false
+tag_pattern = "^v[0-9]"
+commit_parsers = [
+  { message = "^Release v[0-9]", skip = true },
+  { message = "^Merge ", skip = true },
+]
