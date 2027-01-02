@@ -1,6 +1,11 @@
 # Changelog
 
 
+## [0.2.3](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.3) - 2027-01-02
+
+- Read several emails per request
+
+
 ## [0.2.2](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.2) - 2027-01-02
 
 - Let a judge model pick the emails worth reading
