@@ -36,19 +36,19 @@ const BATCH: usize = 10;
 /// Which messages to look at, instead of the configured ones. Messages already scanned are skipped.
 #[derive(clap::Args, Default, PartialEq)]
 pub struct Filters {
-    /// Go back to this date (YYYY-MM-DD) or "all", instead of mail_history
+    /// Go back to this date (YYYY-MM-DD) or "all", instead of mail.history
     #[arg(long, value_name = "DATE")]
     since: Option<Since>,
     /// Leave out messages after this date (YYYY-MM-DD)
     #[arg(long, value_name = "DATE")]
     until: Option<Date>,
-    /// Subject word or phrase to look for, instead of mail_keywords. Repeat for more
+    /// Subject word or phrase to look for, instead of mail.keywords. Repeat for more
     #[arg(long, value_name = "WORDS")]
     keyword: Vec<Keyword>,
     /// Do not look at subjects, only at the other conditions
     #[arg(long, conflicts_with = "keyword", requires = "filter")]
     any_subject: bool,
-    /// Gmail search conditions, instead of mail_filter and the mail_exclude settings,
+    /// Gmail search conditions, instead of mail.filter and the mail.exclude settings,
     /// e.g. "from:rakuten.co.jp"
     #[arg(long, value_name = "SEARCH", allow_hyphen_values = true)]
     filter: Option<String>,
@@ -73,7 +73,7 @@ impl std::str::FromStr for Since {
 /// Senders of order emails to leave out, because a sync reads the orders of registered stores.
 fn synced_senders(db: &Connection, cfg: &Config) -> Result<Vec<String>> {
     // Only account commands and syncs create this table.
-    if !cfg.mail_skip_synced_stores || !db.table_exists(None, "stores")? {
+    if !cfg.mail.skip_synced_stores || !db.table_exists(None, "stores")? {
         return Ok(Vec::new());
     }
     let mut stmt = db.prepare("SELECT DISTINCT store FROM stores ORDER BY store")?;
@@ -93,11 +93,11 @@ impl Filters {
         let words = if self.any_subject {
             &[]
         } else if self.keyword.is_empty() {
-            cfg.mail_keywords.as_slice()
+            cfg.mail.keywords.as_slice()
         } else {
             self.keyword.as_slice()
         };
-        let filter = self.filter.as_deref().unwrap_or(&cfg.mail_filter).trim();
+        let filter = self.filter.as_deref().unwrap_or(&cfg.mail.filter).trim();
         let mut parts = Vec::new();
         if !words.is_empty() {
             let words: Vec<_> = words
@@ -114,9 +114,9 @@ impl Filters {
             "set a keyword or a filter; otherwise all of your mail would match"
         );
         if self.filter.is_none() {
-            let domains = cfg.mail_exclude_domains.iter();
+            let domains = cfg.mail.exclude_domains.iter();
             parts.extend(domains.map(|domain| format!("-from:{}", domain.as_str())));
-            let words = cfg.mail_exclude_keywords.iter();
+            let words = cfg.mail.exclude_keywords.iter();
             parts.extend(words.map(|word| format!("-subject:\"{}\"", word.as_str())));
             parts.extend(skip.iter().map(|sender| format!("-from:{sender}")));
         }
@@ -645,7 +645,7 @@ fn discover_with(
     // changing the configured search must not hide older mail that only now matches.
     let regular = *filters == Filters::default();
     let skip = synced_senders(db, cfg)?;
-    let history = format!("{:?} {}", cfg.mail_history, filters.conditions(cfg, &skip)?);
+    let history = format!("{:?} {}", cfg.mail.history, filters.conditions(cfg, &skip)?);
     let progress: Option<(String, Option<String>)> = if regular && !full {
         db.query_row(
             "SELECT day,reached FROM mail_progress WHERE account=? AND history=?",
@@ -1457,7 +1457,7 @@ mod tests {
     #[test]
     fn options_replace_the_configured_search() {
         let today = "2026-03-01".parse().unwrap();
-        let cfg = Config::from_toml("mail_keywords=['order','注文']").unwrap();
+        let cfg = Config::from_toml("mail.keywords=['order','注文']").unwrap();
         let query = |filters: Filters| filters.query(&cfg, &[], today, None);
         assert_eq!(
             query(Filters::default()).unwrap(),
@@ -1504,9 +1504,9 @@ mod tests {
     fn exclusions_add_to_the_configured_or_default_filter() {
         let conditions = |filter: &str, filters: Filters| {
             let cfg = Config::from_toml(&format!(
-                "mail_keywords=['order']\n{filter}\n\
-                 mail_exclude_domains=['Card.example.com', 'b.jp']\n\
-                 mail_exclude_keywords=['your bill', '発送']"
+                "[mail]\nkeywords=['order']\n{filter}\n\
+                 exclude_domains=['Card.example.com', 'b.jp']\n\
+                 exclude_keywords=['your bill', '発送']"
             ))
             .unwrap();
             filters.conditions(&cfg, &["store.com".to_owned()]).unwrap()
@@ -1514,8 +1514,8 @@ mod tests {
         let excluded = r#"-from:card.example.com -from:b.jp -subject:"your bill" -subject:"発送" -from:store.com"#;
         for (filter, expected) in [
             ("", "(-category:promotions) "),
-            ("mail_filter='from:a OR from:b'", "(from:a OR from:b) "),
-            ("mail_filter=''", ""),
+            ("filter='from:a OR from:b'", "(from:a OR from:b) "),
+            ("filter=''", ""),
         ] {
             assert_eq!(
                 conditions(filter, Filters::default()),
@@ -1589,7 +1589,7 @@ mod tests {
         let month_ago = Filters::default().query(&cfg, &[], today, None).unwrap();
         assert_ne!(run(&cfg, &Filters::default(), 25).2, month_ago);
         // New keywords look at the whole period again.
-        let changed = Config::from_toml("mail_keywords=['order']").unwrap();
+        let changed = Config::from_toml("mail.keywords=['order']").unwrap();
         let whole = Filters::default()
             .query(&changed, &[], today, None)
             .unwrap();
@@ -1740,7 +1740,7 @@ mod tests {
                 "shop.example"
             ]
         );
-        let off = Config::from_toml("mail_skip_synced_stores=false").unwrap();
+        let off = Config::from_toml("mail.skip_synced_stores=false").unwrap();
         assert!(synced_senders(&db, &off).unwrap().is_empty());
         let regular = Filters::default().conditions(&cfg, &skip).unwrap();
         assert!(regular.ends_with(" -from:order-update@amazon.co.jp -from:shop.example"));
@@ -1756,7 +1756,7 @@ mod tests {
         let today = "2026-03-01".parse().unwrap();
         let query = |cfg: &Config| Filters::default().query(cfg, &[], today, None).unwrap();
         assert!(query(&Config::default()).ends_with("after:2026/01/30"));
-        let cfg = Config::from_toml("mail_history='all'\nstore_history=5").unwrap();
+        let cfg = Config::from_toml("mail.history='all'\nstore_history=5").unwrap();
         assert!(!query(&cfg).contains("after:"));
         assert_eq!(
             cfg.cutoff(false, today).unwrap().unwrap().to_string(),

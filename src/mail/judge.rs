@@ -20,7 +20,7 @@ pub struct Judge {
 impl Judge {
     /// `None` if the config turns judging off.
     pub fn start(cfg: &Config) -> Result<Option<Self>> {
-        let Some(model) = &cfg.mail_judge_model else {
+        let Some(model) = &cfg.mail.judge_model else {
             return Ok(None);
         };
         Ok(Some(Self {

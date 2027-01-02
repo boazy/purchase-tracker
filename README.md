@@ -160,7 +160,7 @@ purchases mail probe you@example.com  # check access
 purchases mail scan you@example.com   # find purchases and add them
 ```
 
-A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. It also skips order emails from the stores you registered, because `sync` reads those orders; set `mail_skip_synced_stores = false` to read them too. Shops registered with a `shopify.com` address are not skipped, because that address does not show which domain their emails come from. Each scan reads new mail first and then continues with older mail where the previous scan stopped. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
+A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. It also skips order emails from the stores you registered, because `sync` reads those orders; set `skip_synced_stores = false` under `[mail]` in the [configuration](#configuration) to read them too. Shops registered with a `shopify.com` address are not skipped, because that address does not show which domain their emails come from. Each scan reads new mail first and then continues with older mail where the previous scan stopped. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
 
 ```bash
 purchases mail search you@example.com --since 2020-01-01
@@ -170,7 +170,7 @@ purchases mail search you@example.com --since 2019-01-01 --until 2019-12-31 --fi
 
 Then run `mail scan` with the same options. It checks 100 new messages at a time unless you set `--limit`. Messages already scanned are skipped, so repeat the command to continue.
 
-With OMP, a scan first asks OMP's `judge` model which messages may contain a purchase, and your default model reads only those, 10 per request. If an answer looks wrong, that message is read again on its own. `mail search` lists the others as `skipped`. Set `mail_judge_model = ""` to have every message read. If OMP has no judge model, or you use Pi or OpenCode, every message is read.
+With OMP, a scan first asks OMP's `judge` model which messages may contain a purchase, and your default model reads only those, 10 per request. If an answer looks wrong, that message is read again on its own. `mail search` lists the others as `skipped`. Set `judge_model = ""` under `[mail]` to have every message read. If OMP has no judge model, or you use Pi or OpenCode, every message is read.
 
 | Option | Meaning |
 |---|---|
@@ -179,7 +179,7 @@ With OMP, a scan first asks OMP's `judge` model which messages may contain a pur
 | `--filter` | Conditions as in Gmail's search box, instead of the configured filter and exclusions. Order emails from registered stores are included |
 | `--any-subject` | Ignore subjects. Needs `--filter` |
 
-To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords`, `mail_filter`, `mail_exclude_domains`, `mail_exclude_keywords` and `mail_skip_synced_stores` in the [configuration](#configuration).
+To change what every scan looks for, including `sync --all`, change the settings under `[mail]` in the [configuration](#configuration).
 
 The model can misread an email. To check purchases before they are added, write them to a file, remove any that are wrong and import the rest:
 
@@ -244,21 +244,29 @@ Settings are read from `~/.config/purchases/config.toml` each time a command run
 reporting_currency = "JPY"
 harness = "omp"          # or "pi", "opencode"
 store_history = "all"    # or a number of days
-mail_history = 30        # days, or "all"
-mail_filter = "-category:promotions"  # as in Gmail's search box
-mail_exclude_domains = []   # sender domains to skip, in addition to mail_filter
-mail_exclude_keywords = []  # subject words to skip, in addition to mail_filter
-mail_skip_synced_stores = true  # skip order emails from registered stores
-mail_judge_model = "@judge"  # picks the emails worth reading, "" for all; OMP only
-name_model = "@default"  # names products in enrich; OMP only
-category_model = "@judge"  # picks categories in enrich; OMP only
-redact = ["email", "phone", "url", "address", "card"]
-redact_patterns = []     # extra regular expressions to remove
-redact_terms = []        # exact text to remove, such as your name
+
+[enrich]                 # OMP only
+name_model = "@default"  # names products
+category_model = "@judge"  # picks categories
+
+[redact]                 # removed before text is sent to a model
+builtin = ["email", "phone", "url", "address", "card"]
+patterns = []            # extra regular expressions to remove
+terms = []               # exact text to remove, such as your name
+
+[mail]                   # Gmail scans
+history = 30             # days, or "all"
+filter = "-category:promotions"  # as in Gmail's search box
+exclude_domains = []     # sender domains to skip, in addition to filter
+exclude_keywords = []    # subject words to skip, in addition to filter
+skip_synced_stores = true  # skip order emails from registered stores
+judge_model = "@judge"   # picks the emails worth reading, "" for all; OMP only
 ```
 
-Add `model = "provider/name"` to override the harness's default model. `name_model` follows it unless you set `name_model` too.
-`mail_keywords` replaces the list of subject words that a Gmail scan looks for. The generated file contains the default list.
+Keep each setting under its heading, and the first three above all headings.
+
+Add `model = "provider/name"` above the headings to override the harness's default model. `name_model` follows it unless you set `name_model` too.
+`keywords` under `[mail]` replaces the list of subject words that a Gmail scan looks for. The generated file contains the default list.
 
 Data is kept in `~/.local/share/purchases`, on macOS too. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
 

@@ -159,7 +159,7 @@ fn generate(path: &Path) -> Result<()> {
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    // redact_terms can hold names and addresses.
+    // redact.terms can hold names and addresses.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = match options.open(path) {
@@ -399,23 +399,44 @@ struct RawConfig {
     reporting_currency: Option<Currency>,
     harness: Option<Harness>,
     model: Option<String>,
+    store_history: Option<RawLookback>,
+    #[serde(default)]
+    enrich: RawEnrichConfig,
+    #[serde(default)]
+    redact: RawRedactConfig,
+    #[serde(default)]
+    mail: RawMailConfig,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawEnrichConfig {
     name_model: Option<String>,
     category_model: Option<String>,
-    store_history: Option<RawLookback>,
-    mail_history: Option<RawLookback>,
-    mail_keywords: Option<Vec<Keyword>>,
-    mail_filter: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawRedactConfig {
+    builtin: Option<Vec<Redaction>>,
     #[serde(default)]
-    mail_exclude_domains: Vec<SenderDomain>,
+    patterns: Vec<String>,
     #[serde(default)]
-    mail_exclude_keywords: Vec<Keyword>,
-    mail_skip_synced_stores: Option<bool>,
-    mail_judge_model: Option<String>,
-    redact: Option<Vec<Redaction>>,
+    terms: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMailConfig {
+    history: Option<RawLookback>,
+    keywords: Option<Vec<Keyword>>,
+    filter: Option<String>,
     #[serde(default)]
-    redact_patterns: Vec<String>,
+    exclude_domains: Vec<SenderDomain>,
     #[serde(default)]
-    redact_terms: Vec<String>,
+    exclude_keywords: Vec<Keyword>,
+    skip_synced_stores: Option<bool>,
+    judge_model: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -438,24 +459,98 @@ pub struct Config {
     pub reporting_currency: Currency,
     pub harness: Harness,
     pub model: Option<String>,
-    /// OMP model that names products for `enrich`.
-    pub name_model: String,
-    /// OMP judge that picks categories for `enrich`.
-    pub category_model: String,
     pub store_history: Lookback,
-    pub mail_history: Lookback,
-    pub mail_keywords: Vec<Keyword>,
-    /// Extra Gmail search conditions; may be empty.
-    pub mail_filter: String,
-    /// Senders to leave out, in addition to `mail_filter`.
-    pub mail_exclude_domains: Vec<SenderDomain>,
-    /// Subject words to leave out, in addition to `mail_filter`.
-    pub mail_exclude_keywords: Vec<Keyword>,
-    /// Leave out order emails from stores that `sync` reads directly.
-    pub mail_skip_synced_stores: bool,
-    /// OMP judge that picks the messages worth reading; `None` reads them all.
-    pub mail_judge_model: Option<String>,
+    pub enrich: EnrichConfig,
+    pub mail: MailConfig,
     rules: Vec<Rule>,
+}
+
+/// The `[enrich]` table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnrichConfig {
+    /// OMP model that names products.
+    pub name_model: String,
+    /// OMP judge that picks categories.
+    pub category_model: String,
+}
+
+impl EnrichConfig {
+    fn from_raw(raw: RawEnrichConfig, harness: Harness, model: Option<&str>) -> Result<Self> {
+        let name_model = non_blank(raw.name_model);
+        let category_model = non_blank(raw.category_model);
+        if harness != Harness::Omp && (name_model.is_some() || category_model.is_some()) {
+            bail!(
+                "enrich.name_model and enrich.category_model work only with harness \"omp\"; {harness} uses model for everything"
+            );
+        }
+        Ok(Self {
+            name_model: name_model.unwrap_or_else(|| model.unwrap_or("@default").to_owned()),
+            category_model: category_model.unwrap_or_else(|| "@judge".to_owned()),
+        })
+    }
+}
+
+/// The `[mail]` table: which Gmail messages a scan reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MailConfig {
+    pub history: Lookback,
+    pub keywords: Vec<Keyword>,
+    /// Extra Gmail search conditions; may be empty.
+    pub filter: String,
+    /// Senders to leave out, in addition to `filter`.
+    pub exclude_domains: Vec<SenderDomain>,
+    /// Subject words to leave out, in addition to `filter`.
+    pub exclude_keywords: Vec<Keyword>,
+    /// Leave out order emails from stores that `sync` reads directly.
+    pub skip_synced_stores: bool,
+    /// OMP judge that picks the messages worth reading; `None` reads them all.
+    pub judge_model: Option<String>,
+}
+
+impl MailConfig {
+    fn from_raw(raw: RawMailConfig, harness: Harness) -> Result<Self> {
+        let judge_model = match raw.judge_model {
+            None => (harness == Harness::Omp).then(|| "@judge".to_owned()),
+            judge => non_blank(judge),
+        };
+        if harness != Harness::Omp && judge_model.is_some() {
+            bail!("mail.judge_model works only with harness \"omp\"");
+        }
+        let history = match raw.history {
+            Some(raw) => raw.into_lookback("mail.history")?,
+            None => Lookback::Days(DEFAULT_MAIL_HISTORY_DAYS),
+        };
+        let keywords = match raw.keywords {
+            Some(words) => words,
+            None => DEFAULT_MAIL_KEYWORDS
+                .iter()
+                .map(|word| word.parse())
+                .collect::<Result<_>>()?,
+        };
+        if keywords.is_empty() && raw.filter.as_deref().unwrap_or("").trim().is_empty() {
+            bail!(
+                "mail.keywords is empty, so set mail.filter too; otherwise nearly all of your mail would be sent to the model"
+            );
+        }
+        Ok(Self {
+            history,
+            keywords,
+            filter: raw
+                .filter
+                .as_deref()
+                .unwrap_or(DEFAULT_MAIL_FILTER)
+                .trim()
+                .to_owned(),
+            exclude_domains: raw.exclude_domains,
+            exclude_keywords: raw.exclude_keywords,
+            skip_synced_stores: raw.skip_synced_stores.unwrap_or(true),
+            judge_model,
+        })
+    }
+}
+
+fn non_blank(model: Option<String>) -> Option<String> {
+    model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty())
 }
 
 impl Default for Config {
@@ -485,68 +580,21 @@ impl Config {
     }
 
     fn from_raw(raw: RawConfig) -> Result<Self> {
-        let set =
-            |model: Option<String>| model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
         let harness = raw.harness.unwrap_or_default();
-        let model = set(raw.model);
-        let name_model = set(raw.name_model);
-        let category_model = set(raw.category_model);
-        if harness != Harness::Omp && (name_model.is_some() || category_model.is_some()) {
-            bail!(
-                "name_model and category_model work only with harness \"omp\"; {harness} uses model for everything"
-            );
-        }
-        let mail_judge_model = match raw.mail_judge_model {
-            None => (harness == Harness::Omp).then(|| "@judge".to_owned()),
-            judge => set(judge),
-        };
-        if harness != Harness::Omp && mail_judge_model.is_some() {
-            bail!("mail_judge_model works only with harness \"omp\"");
-        }
-        let name_model = name_model
-            .or_else(|| model.clone())
-            .unwrap_or_else(|| "@default".to_owned());
+        let model = non_blank(raw.model);
         let store_history = match raw.store_history {
             Some(raw) => raw.into_lookback("store_history")?,
             None => Lookback::All,
         };
-        let mail_history = match raw.mail_history {
-            Some(raw) => raw.into_lookback("mail_history")?,
-            None => Lookback::Days(DEFAULT_MAIL_HISTORY_DAYS),
-        };
-        let mail_keywords = match raw.mail_keywords {
-            Some(words) => words,
-            None => DEFAULT_MAIL_KEYWORDS
-                .iter()
-                .map(|word| word.parse())
-                .collect::<Result<_>>()?,
-        };
-        if mail_keywords.is_empty() && raw.mail_filter.as_deref().unwrap_or("").trim().is_empty() {
-            bail!(
-                "mail_keywords is empty, so set mail_filter too; otherwise nearly all of your mail would be sent to the model"
-            );
-        }
-        let mail_filter = raw
-            .mail_filter
-            .unwrap_or_else(|| DEFAULT_MAIL_FILTER.to_owned())
-            .trim()
-            .to_owned();
-        let categories = raw.redact.unwrap_or_else(|| Redaction::ALL.to_vec());
-        let rules = build_rules(&categories, &raw.redact_patterns, &raw.redact_terms)?;
+        let builtin = raw.redact.builtin.as_deref().unwrap_or(&Redaction::ALL);
+        let rules = build_rules(builtin, &raw.redact.patterns, &raw.redact.terms)?;
         Ok(Self {
             reporting_currency: raw.reporting_currency.unwrap_or_default(),
             harness,
+            enrich: EnrichConfig::from_raw(raw.enrich, harness, model.as_deref())?,
             model,
-            name_model,
-            category_model: category_model.unwrap_or_else(|| "@judge".to_owned()),
             store_history,
-            mail_history,
-            mail_keywords,
-            mail_filter,
-            mail_exclude_domains: raw.mail_exclude_domains,
-            mail_exclude_keywords: raw.mail_exclude_keywords,
-            mail_skip_synced_stores: raw.mail_skip_synced_stores.unwrap_or(true),
-            mail_judge_model,
+            mail: MailConfig::from_raw(raw.mail, harness)?,
             rules,
         })
     }
@@ -554,7 +602,7 @@ impl Config {
     /// Earliest date to import (inclusive), or `None` for all history.
     pub fn cutoff(&self, mail: bool, today: Date) -> Result<Option<Date>> {
         let lookback = if mail {
-            self.mail_history
+            self.mail.history
         } else {
             self.store_history
         };
@@ -698,7 +746,7 @@ fn build_rules(
     // User rules first, so they see the original text.
     for pattern in patterns {
         let regex = Regex::new(pattern)
-            .wrap_err_with(|| format!("invalid redact_patterns entry {pattern:?}"))?;
+            .wrap_err_with(|| format!("invalid redact.patterns entry {pattern:?}"))?;
         rules.push(Rule {
             regex,
             replacement: Replacement::Token(REDACTED),
@@ -779,12 +827,17 @@ mod tests {
     #[test]
     fn example_covers_every_setting_with_its_default() {
         // Settings are "#key" and may continue on "#  value" and "#]"; prose is "# text".
+        // Table headers are not commented out.
         let text: String = EXAMPLE
             .lines()
-            .filter_map(|line| line.strip_prefix('#'))
-            .filter(|line| {
-                line.starts_with(|c: char| c.is_ascii_lowercase() || c == ']')
-                    || line.starts_with("  ")
+            .filter_map(|line| {
+                if line.starts_with('[') {
+                    return Some(line);
+                }
+                line.strip_prefix('#').filter(|line| {
+                    line.starts_with(|c: char| c.is_ascii_lowercase() || c == ']')
+                        || line.starts_with("  ")
+                })
             })
             .map(|line| format!("{line}\n"))
             .collect();
@@ -793,84 +846,87 @@ mod tests {
             reporting_currency: Some(_),
             harness: Some(_),
             model: Some(_),
-            name_model: Some(_),
-            category_model: Some(_),
             store_history: Some(_),
-            mail_history: Some(_),
-            mail_keywords: Some(_),
-            mail_filter: Some(_),
-            mail_exclude_domains: _,
-            mail_exclude_keywords: _,
-            mail_skip_synced_stores: Some(_),
-            mail_judge_model: Some(_),
-            redact: Some(redact),
-            redact_patterns: _,
-            redact_terms: _,
+            enrich:
+                RawEnrichConfig {
+                    name_model: Some(_),
+                    category_model: Some(_),
+                },
+            redact:
+                RawRedactConfig {
+                    builtin: Some(builtin),
+                    patterns: _,
+                    terms: _,
+                },
+            mail:
+                RawMailConfig {
+                    history: Some(_),
+                    keywords: Some(_),
+                    filter: Some(_),
+                    exclude_domains: _,
+                    exclude_keywords: _,
+                    skip_synced_stores: Some(_),
+                    judge_model: Some(_),
+                },
         } = toml::from_str(&text).unwrap()
         else {
             panic!("a setting is missing from the example:\n{text}");
         };
-        assert_eq!(redact, Redaction::ALL);
-        assert!(text.contains("redact_patterns = []\nredact_terms = []\n"));
-        assert!(text.contains("mail_exclude_domains = []\nmail_exclude_keywords = []\n"));
+        assert_eq!(builtin, Redaction::ALL);
+        assert!(text.contains("patterns = []\nterms = []\n"));
+        assert!(text.contains("exclude_domains = []\nexclude_keywords = []\n"));
         let (example, default) = (Config::from_toml(&text).unwrap(), Config::default());
         assert_eq!(example.reporting_currency, default.reporting_currency);
         assert_eq!(example.harness, default.harness);
-        assert_eq!(example.name_model, default.name_model);
-        assert_eq!(example.category_model, default.category_model);
         assert_eq!(example.store_history, default.store_history);
-        assert_eq!(example.mail_history, default.mail_history);
-        assert_eq!(example.mail_keywords, default.mail_keywords);
-        assert_eq!(example.mail_filter, default.mail_filter);
-        assert_eq!(
-            example.mail_skip_synced_stores,
-            default.mail_skip_synced_stores
-        );
-        assert_eq!(example.mail_judge_model, default.mail_judge_model);
+        assert_eq!(example.enrich, default.enrich);
+        assert_eq!(example.mail, default.mail);
     }
 
     #[test]
     fn enrich_models_are_refused_where_they_would_be_ignored() {
-        let names = |text| Config::from_toml(text).unwrap().name_model;
+        let names = |text| Config::from_toml(text).unwrap().enrich.name_model;
         assert_eq!(names("model = 'm'"), "m");
-        assert_eq!(names("model = 'm'\nname_model = 'n'"), "n");
+        assert_eq!(names("model = 'm'\nenrich.name_model = 'n'"), "n");
         for harness in ["pi", "opencode"] {
-            for setting in ["category_model", "mail_judge_model"] {
+            for setting in [
+                "enrich.name_model",
+                "enrich.category_model",
+                "mail.judge_model",
+            ] {
                 let text = format!("harness = '{harness}'\n{setting} = 'x'");
                 assert!(Config::from_toml(&text).is_err());
             }
         }
-        let judge = |text| Config::from_toml(text).unwrap().mail_judge_model;
+        let judge = |text| Config::from_toml(text).unwrap().mail.judge_model;
         assert_eq!(judge("").as_deref(), Some("@judge"));
-        assert_eq!(judge("mail_judge_model = ''"), None);
+        assert_eq!(judge("mail.judge_model = ''"), None);
         assert_eq!(judge("harness = 'pi'"), None);
     }
 
     #[test]
     fn mail_keywords_cannot_break_the_query_or_match_everything() {
+        let mail = |text: &str| Config::from_toml(&format!("[mail]\n{text}")).map(|c| c.mail);
         for bad in [
-            r#"mail_keywords = ['a" OR "b']"#,
-            r#"mail_keywords = [" "]"#,
-            "mail_keywords = []",
-            "mail_keywords = []\nmail_filter = ' '",
-            "mail_keywords = []\nmail_exclude_domains = ['shop.com']",
-            r#"mail_exclude_keywords = ['a" OR "b']"#,
-            "mail_exclude_keywords = ['']",
-            "mail_exclude_domains = ['']",
-            "mail_exclude_domains = ['com']",
-            "mail_exclude_domains = ['a.com OR b.com']",
-            "mail_exclude_domains = ['me@shop.com']",
-            "mail_exclude_domains = ['-shop.com']",
-            "mail_exclude_domains = ['shop.com.']",
+            r#"keywords = ['a" OR "b']"#,
+            r#"keywords = [" "]"#,
+            "keywords = []",
+            "keywords = []\nfilter = ' '",
+            "keywords = []\nexclude_domains = ['shop.com']",
+            r#"exclude_keywords = ['a" OR "b']"#,
+            "exclude_keywords = ['']",
+            "exclude_domains = ['']",
+            "exclude_domains = ['com']",
+            "exclude_domains = ['a.com OR b.com']",
+            "exclude_domains = ['me@shop.com']",
+            "exclude_domains = ['-shop.com']",
+            "exclude_domains = ['shop.com.']",
         ] {
-            assert!(Config::from_toml(bad).is_err(), "{bad}");
+            assert!(mail(bad).is_err(), "{bad}");
         }
-        let config = Config::from_toml("mail_keywords = []\nmail_filter = 'from:shop'").unwrap();
-        assert_eq!(config.mail_filter, "from:shop");
-        assert_eq!(
-            Config::from_toml("mail_filter = ''").unwrap().mail_filter,
-            ""
-        );
+        let filter = |text| mail(text).unwrap().filter;
+        assert_eq!(filter("keywords = []\nfilter = 'from:shop'"), "from:shop");
+        assert_eq!(filter("filter = ''"), "");
     }
 
     #[test]
@@ -894,7 +950,8 @@ mod tests {
             harness = "opencode"
             model = "openai/gpt-5"
             store_history = 365
-            mail_history = "ALL"
+            [mail]
+            history = "ALL"
             "#,
         )
         .unwrap();
@@ -916,7 +973,7 @@ mod tests {
 
     #[test]
     fn zero_days_cuts_off_at_today() {
-        let config = Config::from_toml("mail_history = 0").unwrap();
+        let config = Config::from_toml("mail.history = 0").unwrap();
         assert_eq!(config.cutoff(true, today()).unwrap(), Some(today()));
     }
 
@@ -941,12 +998,17 @@ mod tests {
     fn invalid_values_are_rejected() {
         for text in [
             "store_history = -1",
-            r#"mail_history = "forever""#,
-            "mail_history = 1.5",
+            r#"mail.history = "forever""#,
+            "mail.history = 1.5",
+            "mail.unknown_key = 1",
             r#"harness = "claude""#,
             r#"reporting_currency = "YEN!""#,
-            r#"redact = ["names"]"#,
-            r#"redact_patterns = ["(unclosed"]"#,
+            r#"redact.builtin = ["names"]"#,
+            r#"redact.patterns = ["(unclosed"]"#,
+            // Settings of 0.2 must not be ignored silently.
+            "redact = []",
+            r#"redact = ["email"]"#,
+            r#"redact_terms = ["Jane Doe"]"#,
             "unknown_key = 1",
             "store_history = 5000000000",
         ] {
@@ -1083,9 +1145,9 @@ mod tests {
     #[test]
     fn categories_can_be_selected_or_disabled() {
         let text = "a@b.com 03-1234-5678 https://x.com";
-        let none = Config::from_toml("redact = []").unwrap();
+        let none = Config::from_toml("redact.builtin = []").unwrap();
         assert_eq!(none.redact(text), text);
-        let only_email = Config::from_toml(r#"redact = ["email"]"#).unwrap();
+        let only_email = Config::from_toml(r#"redact.builtin = ["email"]"#).unwrap();
         assert_eq!(
             only_email.redact(text),
             "[email] 03-1234-5678 https://x.com"
@@ -1096,9 +1158,10 @@ mod tests {
     fn custom_patterns_and_terms() {
         let config = Config::from_toml(
             r#"
-            redact = []
-            redact_patterns = ['(?i)member\s*id:\s*\S+']
-            redact_terms = ["Jane Doe", "  ", "a.b"]
+            [redact]
+            builtin = []
+            patterns = ['(?i)member\s*id:\s*\S+']
+            terms = ["Jane Doe", "  ", "a.b"]
             "#,
         )
         .unwrap();

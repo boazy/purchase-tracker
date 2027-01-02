@@ -1,6 +1,7 @@
 # Settings for purchases. Every setting is optional.
 # Lines starting with "#" are ignored. Remove the "#" before a setting to change it.
 # Except for model, the values shown are the defaults.
+# Keep each setting under its [heading], and the first few above all headings.
 
 # Currency that `purchases report` converts to, as a three-letter code.
 #reporting_currency = "JPY"
@@ -11,23 +12,42 @@
 # Model for the harness to use. Leave it out to use the harness's own default.
 #model = "provider/name"
 
-# Models for `purchases enrich`, with "omp" only. "@default", "@smol" and "@judge" are
-# the roles set in omp. name_model writes the English name, maker and model number, and
-# follows model above unless it is set. "@smol" is faster but makes more mistakes.
-# category_model picks the category. Use a judge model, from `omp models --kind judge`.
-#name_model = "@default"
-#category_model = "@judge"
-
 # How far back to read store orders: a number of days, or "all".
 #store_history = "all"
 
-# How far back to scan Gmail: a number of days, or "all".
-#mail_history = 30
+# Models for `purchases enrich`, with "omp" only. "@default", "@smol" and "@judge" are
+# the roles set in omp.
+[enrich]
+
+# Writes the English name, maker and model number. Follows model above unless it is set.
+# "@smol" is faster but makes more mistakes.
+#name_model = "@default"
+
+# Picks the category. Use a judge model, from `omp models --kind judge`.
+#category_model = "@judge"
+
+# Personal data to remove before text is sent to a model.
+[redact]
+
+# Kinds of data to recognize. [] turns them all off, but not patterns and terms below.
+#builtin = ["email", "phone", "url", "address", "card"]
+
+# More text to remove, as regular expressions, such as ['(?i)member\s*id:\s*\S+'].
+#patterns = []
+
+# Exact text to remove, ignoring case, such as ["Jane Doe"].
+#terms = []
+
+# Gmail scans.
+[mail]
+
+# How far back to scan: a number of days, or "all".
+#history = 30
 
 # Gmail messages are read only if their subject contains one of these words or
 # phrases. Gmail matches whole words, so list "order" and "orders" separately.
 # To change the list, remove the "#" from all of its lines.
-#mail_keywords = [
+#keywords = [
 #  "order", "orders", "ordered", "preorder", "pre-order",
 #  "purchase", "purchases", "purchased", "you bought", "checkout",
 #  "receipt", "receipts", "e-receipt", "invoice", "invoices",
@@ -51,27 +71,18 @@
 
 # More conditions for Gmail messages, written as in Gmail's own search box, such as
 # "from:rakuten.co.jp" or "-category:promotions -subject:shipped". "" means none.
-#mail_filter = "-category:promotions"
+#filter = "-category:promotions"
 
-# Gmail messages to skip, in addition to mail_filter: those from these sender domains, such
+# Gmail messages to skip, in addition to filter: those from these sender domains, such
 # as ["mail.example.com"], and those with one of these words or phrases in the subject, such
 # as ["shipped", "発送"].
-#mail_exclude_domains = []
-#mail_exclude_keywords = []
+#exclude_domains = []
+#exclude_keywords = []
 
 # Skip order emails from the stores you registered with `purchases account login`, because
 # `purchases sync` reads those orders. Receipts for Kindle books and Amazon Pay are still read.
-#mail_skip_synced_stores = true
+#skip_synced_stores = true
 
 # Judge model that first picks the Gmail messages that may contain a purchase, with "omp"
 # only. The model above then reads only those, which is faster and cheaper. "" turns this off.
-#mail_judge_model = "@judge"
-
-# Personal data to remove before text is sent to the model. [] turns this off.
-#redact = ["email", "phone", "url", "address", "card"]
-
-# More text to remove, as regular expressions, such as ['(?i)member\s*id:\s*\S+'].
-#redact_patterns = []
-
-# Exact text to remove, ignoring case, such as ["Jane Doe"].
-#redact_terms = []
+#judge_model = "@judge"

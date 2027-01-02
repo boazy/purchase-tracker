@@ -79,13 +79,13 @@ fn config_is_generated_once_and_shown_even_when_invalid() {
         );
     }
 
-    app.write("purchases/config.toml", "mail_history = 'soon'");
+    app.write("purchases/config.toml", "mail.history = 'soon'");
     assert!(!app.run(&["config", "generate"]).status.success());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "mail_history = 'soon'");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mail.history = 'soon'");
     let invalid = app.run(&["config", "show"]);
     assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stdout).ends_with("mail_history = 'soon'\n"));
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("mail_history must be"));
+    assert!(String::from_utf8_lossy(&invalid.stdout).ends_with("mail.history = 'soon'\n"));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("mail.history must be"));
     // Neither command needs the ledger.
     assert!(!app.0.path().join("purchases/purchases.db").exists());
 }
@@ -120,7 +120,7 @@ fn reviewed_mail_survives_a_short_store_window() {
     app.ok(&review);
     app.write(
         "purchases/config.toml",
-        "mail_history='all'\nstore_history=5",
+        "mail.history='all'\nstore_history=5",
     );
     let db = rusqlite::Connection::open(app.0.path().join("purchases/purchases.db")).unwrap();
     db.execute(

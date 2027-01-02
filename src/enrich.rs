@@ -211,8 +211,8 @@ impl Omp {
     fn start(cfg: &Config) -> Result<Self> {
         Ok(Self {
             gateway: Arc::new(Gateway::start()?),
-            names: cfg.name_model.clone(),
-            categories: cfg.category_model.clone(),
+            names: cfg.enrich.name_model.clone(),
+            categories: cfg.enrich.category_model.clone(),
             instead_of_judge: Arc::default(),
         })
     }
