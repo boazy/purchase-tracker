@@ -1,6 +1,12 @@
 # Changelog
 
 
+## [0.3.0](https://github.com/boazy/purchase-tracker/releases/tag/v0.3.0) - 2027-01-02
+
+- Breaking: Group settings under [mail], [enrich] and [redact]
+- Skip Gmail messages by sender domain or subject word
+
+
 ## [0.2.3](https://github.com/boazy/purchase-tracker/releases/tag/v0.2.3) - 2027-01-02
 
 - Read several emails per request
