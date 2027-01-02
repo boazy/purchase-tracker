@@ -324,3 +324,7 @@ mise run bump minor             # or major, or patch
 `bump` runs the checks, updates the version and `CHANGELOG.md`, and commits the result as `Release vX.Y.Z`. It then moves `main` to that commit, tags it, and **pushes both, along with any unpushed commits before it**. The changelog lists the first line of each commit. Add `--edit` to revise the entry before it is committed.
 
 The pushed tag starts a GitHub Actions job that builds the macOS and Linux archives with GoReleaser. The job publishes them with that version's changelog entry as the release notes. To build the archives locally without publishing, run `mise run snapshot` on macOS.
+
+## License
+
+[MIT](LICENSE)
