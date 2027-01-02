@@ -1,6 +1,6 @@
 ---
 name: purchases-search
-description: Search the user's own purchase history across Amazon, Rakuten, Yahoo Shopping, Mercari, AliExpress, Shopify shops and email receipts. Use when the user asks what they bought, when or where they bought it, what it cost, which model they own, how much they spent on something, or for the order page or receipt of a past purchase.
+description: Use when the user asks about things they have already bought, such as whether, when or where they bought something, what it cost, which model they own, how much they have spent on a kind of product, or where the order page or receipt is. Use it even if they don't mention a purchase history, as in "which headphones do I have?". Do not use it for current prices, product recommendations, placing or tracking orders, or work on the code of the purchases tool.
 ---
 
 # Search purchases
@@ -65,7 +65,7 @@ purchases search | jq 'select(.id == 42) | {title, order_id, order_url, email_ur
 
 ## Add up spending
 
-Keep currencies separate and leave out purchases that were cancelled, refunded or not paid. Add the amounts as decimals. `jq` uses floating point, so do not add money with it:
+Keep currencies separate and leave out purchases that were cancelled, refunded, returned, expired or not paid. Add the amounts as decimals. `jq` uses floating point, so do not add money with it:
 
 ```bash
 rows=$(for term in 'battery' '電池'; do
@@ -74,7 +74,7 @@ done) && printf '%s\n' "$rows" | python3 -c '
 import json, sys
 from decimal import Decimal, getcontext
 getcontext().prec = 60
-skip = {"cancelled", "canceled", "refunded", "returned", "unpaid", "awaiting payment", "キャンセル済み", "キャンセル", "返金済み"}
+skip = {"cancelled", "canceled", "refunded", "returned", "unpaid", "awaiting payment", "expired", "キャンセル済み", "キャンセル", "返金済み"}
 items = {row["id"]: row for row in map(json.loads, filter(str.strip, sys.stdin))}
 totals = {}
 for row in items.values():

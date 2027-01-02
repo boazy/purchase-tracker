@@ -279,8 +279,14 @@ This runs the [`skills`](https://github.com/vercel-labs/skills) command through 
 | Skill | Purpose |
 |---|---|
 | `purchases-search` | Answer questions about what you bought, when, where and for how much |
-| `review-purchases` | Check Gmail receipts against the ledger before importing them |
-| `reclassify` | Change the category hierarchy and move existing items |
+| `purchases-review-mail` | Check Gmail receipts against the ledger before importing them |
+| `purchases-reclassify` | Change the category hierarchy and move existing items. Agents that support manual-only skills run it only when you ask for it by name |
+
+If you installed these skills under their old names, remove the old copies:
+
+```bash
+npx skills remove review-purchases reclassify --global
+```
 
 The search skill uses `jq` and Python 3. Search results the agent reads go to the agent's own model provider, and the redaction settings above do not apply to them.
 
