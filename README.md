@@ -64,12 +64,12 @@ purchases sync amazon.co.jp
 purchases search 電池
 ```
 
-The first sync reads your full order history and can take a long time. Later syncs start 30 days before the previous one, to pick up delivery changes.
+The first sync reads your full order history and can take a long time. Later syncs start 30 days before the previous one, to pick up delivery changes and refunds. They check those recent orders again even if nothing changed.
 
 `purchases sync --all` refreshes everything you registered. Each source has its own line, showing how far it is and roughly how long is left:
 
 ```text
-✓ amazon.co.jp  212 orders read · 9 items new or changed · 6m 40s
+✓ amazon.co.jp  212 orders checked · 9 items new or changed · 6m 40s
 ⠹ rakuten       ━━━━━━━╸────────────────  33% 41 of 124 orders · 2m 05s left · back to Mar 2025
   yahoo         waiting
 ```

@@ -100,7 +100,10 @@ fn an_interrupted_sync_keeps_its_orders_and_continues() {
     app.events(&[resumed("a"), status(1, 1), order("b", "200"), status(2, 1)]);
     let result = app.ok(&["sync", "rakuten"]);
     assert_eq!(app.stdin(), r##"{"lists":{},"saved":[["a",["a#1"]]]}"##);
-    assert_eq!(result, "rakuten: 2 orders read · 2 items new or changed\n");
+    assert_eq!(
+        result,
+        "rakuten: 2 orders checked · 2 items new or changed\n"
+    );
     assert_eq!(app.ok(&["search"]).lines().count(), 2);
     assert!(!app.ok(&["account", "list"]).contains("saved"));
 
@@ -108,8 +111,12 @@ fn an_interrupted_sync_keeps_its_orders_and_continues() {
     app.events(&[status(0, 0), order("a", "150"), status(1, 0)]);
     // Signing in again does not bring back the whole history.
     app.login("rakuten");
-    app.ok(&["sync", "rakuten"]);
+    let result = app.ok(&["sync", "rakuten"]);
     assert_eq!(app.stdin(), r#"{"lists":{},"saved":[]}"#);
+    assert!(
+        result.starts_with("rakuten: 1 recent order checked"),
+        "{result}"
+    );
 }
 
 #[test]
@@ -196,7 +203,7 @@ fn one_failing_store_does_not_stop_the_others() {
     assert!(stderr.contains("1 of 2 sources failed"), "{stderr}");
     assert_eq!(
         output.stdout,
-        "yahoo: 1 order read · 1 item new or changed\n".as_bytes()
+        "yahoo: 1 order checked · 1 item new or changed\n".as_bytes()
     );
     // Without a terminal there are no control sequences to clutter a log.
     assert!(!stderr.contains("\u{1b}[2K"));

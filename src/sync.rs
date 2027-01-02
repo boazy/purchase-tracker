@@ -249,6 +249,8 @@ fn saved_lists(db: &Connection, source: &StoreAccount) -> Result<SavedLists> {
 
 struct Synced {
     read: usize,
+    /// Only the time since shortly before the last sync was read.
+    recent: bool,
     changed: usize,
 }
 
@@ -370,6 +372,7 @@ fn store_sync(
     tx.commit()?;
     Ok(Synced {
         read: latest.done,
+        recent: last.is_some(),
         changed,
     })
 }
@@ -385,10 +388,14 @@ fn show_store(
     mut row: Row,
 ) -> Result<()> {
     match store_sync(db, cfg, dir, target, full, &mut row) {
-        Ok(Synced { read, changed }) => {
+        Ok(Synced {
+            read,
+            recent,
+            changed,
+        }) => {
             let result = format!(
-                "{} read · {} new or changed",
-                orders(read),
+                "{} checked · {} new or changed",
+                plural(read, if recent { "recent order" } else { "order" }),
                 plural(changed, "item")
             );
             if !display.shows_results() {
