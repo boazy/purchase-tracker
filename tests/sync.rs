@@ -106,6 +106,8 @@ fn an_interrupted_sync_keeps_its_orders_and_continues() {
 
     // A finished sync starts over, so that changed orders are noticed.
     app.events(&[status(0, 0), order("a", "150"), status(1, 0)]);
+    // Signing in again does not bring back the whole history.
+    app.login("rakuten");
     app.ok(&["sync", "rakuten"]);
     assert_eq!(app.stdin(), r#"{"lists":{},"saved":[]}"#);
 }
@@ -150,7 +152,8 @@ fn signing_in_again_keeps_orders_only_for_the_same_customer() {
         }
         let list = r#"{"type":"list","key":"year-2020","value":[1]}"#.to_owned();
         app.events(&[list, order("a", "100")]);
-        app.run(&["sync", "rakuten"], "10");
+        // An interrupted full sync stays a full one, so older orders are not dropped.
+        app.run(&["sync", "rakuten", "--full"], "10");
         app.login("rakuten");
         app.events(&[resumed("a"), status(1, 1)]);
         app.ok(&["sync", "rakuten"]);

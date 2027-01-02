@@ -152,7 +152,7 @@ pub fn accounts(db: &Connection, dir: &Path, action: Accounts) -> Result<()> {
             // again. Saved orders stay, because a sync uses only those it finds in that list.
             db.execute("DELETE FROM sync_lists WHERE source=?", [source.as_str()])?;
             db.execute(
-                "INSERT OR REPLACE INTO stores(source,store,account) VALUES(?,?,?)",
+                "INSERT INTO stores(source,store,account) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET store=excluded.store,account=excluded.account",
                 params![source.as_str(), target.store, target.account.0],
             )?;
             println!("Registered {}", source.as_str());
@@ -271,6 +271,13 @@ fn store_sync(
         )
         .wrap_err("register the store with `purchases account login` first")?;
     let policy = format!("{:?}", cfg.store_history);
+    if full {
+        // If this sync is interrupted, the next one has to continue with the whole history too.
+        db.execute(
+            "UPDATE stores SET history=NULL WHERE source=?",
+            [source.as_str()],
+        )?;
+    }
     let last = if full || history.as_ref() != Some(&policy) {
         None
     } else {
