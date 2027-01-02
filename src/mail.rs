@@ -48,7 +48,8 @@ pub struct Filters {
     /// Do not look at subjects, only at the other conditions
     #[arg(long, conflicts_with = "keyword", requires = "filter")]
     any_subject: bool,
-    /// Gmail search conditions, instead of mail_filter, e.g. "from:rakuten.co.jp"
+    /// Gmail search conditions, instead of mail_filter and the mail_exclude settings,
+    /// e.g. "from:rakuten.co.jp"
     #[arg(long, value_name = "SEARCH", allow_hyphen_values = true)]
     filter: Option<String>,
 }
@@ -86,8 +87,8 @@ fn synced_senders(db: &Connection, cfg: &Config) -> Result<Vec<String>> {
 }
 
 impl Filters {
-    /// Everything but the dates, in Gmail's search syntax. Mail from the senders in `skip` is
-    /// left out unless the user chose the conditions.
+    /// Everything but the dates, in Gmail's search syntax. Mail that matches the
+    /// configured exclusions or comes from the senders in `skip` is left out unless the user chose the conditions.
     fn conditions(&self, cfg: &Config, skip: &[String]) -> Result<String> {
         let words = if self.any_subject {
             &[]
@@ -113,6 +114,10 @@ impl Filters {
             "set a keyword or a filter; otherwise all of your mail would match"
         );
         if self.filter.is_none() {
+            let domains = cfg.mail_exclude_domains.iter();
+            parts.extend(domains.map(|domain| format!("-from:{}", domain.as_str())));
+            let words = cfg.mail_exclude_keywords.iter();
+            parts.extend(words.map(|word| format!("-subject:\"{}\"", word.as_str())));
             parts.extend(skip.iter().map(|sender| format!("-from:{sender}")));
         }
         Ok(parts.join(" "))
@@ -1494,6 +1499,39 @@ mod tests {
         ] {
             assert!(query(filters).is_err());
         }
+    }
+    #[test]
+    fn exclusions_add_to_the_configured_or_default_filter() {
+        let conditions = |filter: &str, filters: Filters| {
+            let cfg = Config::from_toml(&format!(
+                "mail_keywords=['order']\n{filter}\n\
+                 mail_exclude_domains=['Card.example.com', 'b.jp']\n\
+                 mail_exclude_keywords=['your bill', '発送']"
+            ))
+            .unwrap();
+            filters.conditions(&cfg, &["store.com".to_owned()]).unwrap()
+        };
+        let excluded = r#"-from:card.example.com -from:b.jp -subject:"your bill" -subject:"発送" -from:store.com"#;
+        for (filter, expected) in [
+            ("", "(-category:promotions) "),
+            ("mail_filter='from:a OR from:b'", "(from:a OR from:b) "),
+            ("mail_filter=''", ""),
+        ] {
+            assert_eq!(
+                conditions(filter, Filters::default()),
+                format!(r#"{{subject:"order"}} {expected}{excluded}"#)
+            );
+        }
+        let keyword = Filters {
+            keyword: vec!["receipt".parse().unwrap()],
+            ..Default::default()
+        };
+        assert!(conditions("", keyword).ends_with(excluded));
+        let chosen = Filters {
+            filter: Some("from:b.jp".into()),
+            ..Default::default()
+        };
+        assert_eq!(conditions("", chosen), r#"{subject:"order"} (from:b.jp)"#);
     }
     #[test]
     fn scanning_older_mail_continues_past_the_limit_without_moving_the_regular_scan() {

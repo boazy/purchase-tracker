@@ -53,6 +53,12 @@
 # "from:rakuten.co.jp" or "-category:promotions -subject:shipped". "" means none.
 #mail_filter = "-category:promotions"
 
+# Gmail messages to skip, in addition to mail_filter: those from these sender domains, such
+# as ["mail.example.com"], and those with one of these words or phrases in the subject, such
+# as ["shipped", "発送"].
+#mail_exclude_domains = []
+#mail_exclude_keywords = []
+
 # Skip order emails from the stores you registered with `purchases account login`, because
 # `purchases sync` reads those orders. Receipts for Kindle books and Amazon Pay are still read.
 #mail_skip_synced_stores = true

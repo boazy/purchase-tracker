@@ -176,10 +176,10 @@ With OMP, a scan first asks OMP's `judge` model which messages may contain a pur
 |---|---|
 | `--since`, `--until` | First and last date. `--since all` covers all mail |
 | `--keyword` | Word or phrase in the subject, instead of the configured list. Repeat it to match any of several |
-| `--filter` | Conditions as in Gmail's search box, instead of the configured filter. Order emails from registered stores are included |
+| `--filter` | Conditions as in Gmail's search box, instead of the configured filter and exclusions. Order emails from registered stores are included |
 | `--any-subject` | Ignore subjects. Needs `--filter` |
 
-To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords`, `mail_filter` and `mail_skip_synced_stores` in the [configuration](#configuration).
+To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords`, `mail_filter`, `mail_exclude_domains`, `mail_exclude_keywords` and `mail_skip_synced_stores` in the [configuration](#configuration).
 
 The model can misread an email. To check purchases before they are added, write them to a file, remove any that are wrong and import the rest:
 
@@ -246,6 +246,8 @@ harness = "omp"          # or "pi", "opencode"
 store_history = "all"    # or a number of days
 mail_history = 30        # days, or "all"
 mail_filter = "-category:promotions"  # as in Gmail's search box
+mail_exclude_domains = []   # sender domains to skip, in addition to mail_filter
+mail_exclude_keywords = []  # subject words to skip, in addition to mail_filter
 mail_skip_synced_stores = true  # skip order emails from registered stores
 mail_judge_model = "@judge"  # picks the emails worth reading, "" for all; OMP only
 name_model = "@default"  # names products in enrich; OMP only

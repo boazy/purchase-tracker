@@ -336,6 +336,42 @@ impl TryFrom<String> for Keyword {
     }
 }
 
+/// Domain of an email sender, such as `mail.example.com`, stored lowercase.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct SenderDomain(String);
+
+impl SenderDomain {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SenderDomain {
+    type Err = eyre::Report;
+    fn from_str(text: &str) -> Result<Self> {
+        let domain = text.trim();
+        // It goes into the Gmail query as is, so nothing with a meaning there may pass.
+        let valid = domain.contains('.')
+            && domain.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            });
+        if !valid {
+            bail!("a sender domain must look like \"example.com\", got {text:?}");
+        }
+        Ok(Self(domain.to_ascii_lowercase()))
+    }
+}
+
+impl TryFrom<String> for SenderDomain {
+    type Error = eyre::Report;
+    fn try_from(text: String) -> Result<Self> {
+        text.parse()
+    }
+}
+
 /// Built-in redaction categories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -369,6 +405,10 @@ struct RawConfig {
     mail_history: Option<RawLookback>,
     mail_keywords: Option<Vec<Keyword>>,
     mail_filter: Option<String>,
+    #[serde(default)]
+    mail_exclude_domains: Vec<SenderDomain>,
+    #[serde(default)]
+    mail_exclude_keywords: Vec<Keyword>,
     mail_skip_synced_stores: Option<bool>,
     mail_judge_model: Option<String>,
     redact: Option<Vec<Redaction>>,
@@ -407,6 +447,10 @@ pub struct Config {
     pub mail_keywords: Vec<Keyword>,
     /// Extra Gmail search conditions; may be empty.
     pub mail_filter: String,
+    /// Senders to leave out, in addition to `mail_filter`.
+    pub mail_exclude_domains: Vec<SenderDomain>,
+    /// Subject words to leave out, in addition to `mail_filter`.
+    pub mail_exclude_keywords: Vec<Keyword>,
     /// Leave out order emails from stores that `sync` reads directly.
     pub mail_skip_synced_stores: bool,
     /// OMP judge that picks the messages worth reading; `None` reads them all.
@@ -499,6 +543,8 @@ impl Config {
             mail_history,
             mail_keywords,
             mail_filter,
+            mail_exclude_domains: raw.mail_exclude_domains,
+            mail_exclude_keywords: raw.mail_exclude_keywords,
             mail_skip_synced_stores: raw.mail_skip_synced_stores.unwrap_or(true),
             mail_judge_model,
             rules,
@@ -753,6 +799,8 @@ mod tests {
             mail_history: Some(_),
             mail_keywords: Some(_),
             mail_filter: Some(_),
+            mail_exclude_domains: _,
+            mail_exclude_keywords: _,
             mail_skip_synced_stores: Some(_),
             mail_judge_model: Some(_),
             redact: Some(redact),
@@ -764,6 +812,7 @@ mod tests {
         };
         assert_eq!(redact, Redaction::ALL);
         assert!(text.contains("redact_patterns = []\nredact_terms = []\n"));
+        assert!(text.contains("mail_exclude_domains = []\nmail_exclude_keywords = []\n"));
         let (example, default) = (Config::from_toml(&text).unwrap(), Config::default());
         assert_eq!(example.reporting_currency, default.reporting_currency);
         assert_eq!(example.harness, default.harness);
@@ -804,6 +853,15 @@ mod tests {
             r#"mail_keywords = [" "]"#,
             "mail_keywords = []",
             "mail_keywords = []\nmail_filter = ' '",
+            "mail_keywords = []\nmail_exclude_domains = ['shop.com']",
+            r#"mail_exclude_keywords = ['a" OR "b']"#,
+            "mail_exclude_keywords = ['']",
+            "mail_exclude_domains = ['']",
+            "mail_exclude_domains = ['com']",
+            "mail_exclude_domains = ['a.com OR b.com']",
+            "mail_exclude_domains = ['me@shop.com']",
+            "mail_exclude_domains = ['-shop.com']",
+            "mail_exclude_domains = ['shop.com.']",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");
         }
