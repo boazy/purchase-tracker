@@ -160,7 +160,7 @@ purchases mail probe you@example.com  # check access
 purchases mail scan you@example.com   # find purchases and add them
 ```
 
-A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
+A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. It also skips order emails from the stores you registered, because `sync` reads those orders; set `mail_skip_synced_stores = false` to read them too. Shops registered with a `shopify.com` address are not skipped, because that address does not show which domain their emails come from. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
 
 ```bash
 purchases mail search you@example.com --since 2020-01-01
@@ -174,10 +174,10 @@ Then run `mail scan` with the same options. It reads 25 new messages at a time u
 |---|---|
 | `--since`, `--until` | First and last date. `--since all` covers all mail |
 | `--keyword` | Word or phrase in the subject, instead of the configured list. Repeat it to match any of several |
-| `--filter` | Conditions as in Gmail's search box, instead of the configured filter |
+| `--filter` | Conditions as in Gmail's search box, instead of the configured filter. Order emails from registered stores are included |
 | `--any-subject` | Ignore subjects. Needs `--filter` |
 
-To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords` and `mail_filter` in the [configuration](#configuration).
+To change what every scan looks for, including `sync --all`, set `mail_history`, `mail_keywords`, `mail_filter` and `mail_skip_synced_stores` in the [configuration](#configuration).
 
 The model can misread an email. To check purchases before they are added, write them to a file, remove any that are wrong and import the rest:
 
@@ -244,6 +244,7 @@ harness = "omp"          # or "pi", "opencode"
 store_history = "all"    # or a number of days
 mail_history = 30        # days, or "all"
 mail_filter = "-category:promotions"  # as in Gmail's search box
+mail_skip_synced_stores = true  # skip order emails from registered stores
 name_model = "@default"  # names products in enrich; OMP only
 category_model = "@judge"  # picks categories in enrich; OMP only
 redact = ["email", "phone", "url", "address", "card"]

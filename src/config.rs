@@ -369,6 +369,7 @@ struct RawConfig {
     mail_history: Option<RawLookback>,
     mail_keywords: Option<Vec<Keyword>>,
     mail_filter: Option<String>,
+    mail_skip_synced_stores: Option<bool>,
     redact: Option<Vec<Redaction>>,
     #[serde(default)]
     redact_patterns: Vec<String>,
@@ -405,6 +406,8 @@ pub struct Config {
     pub mail_keywords: Vec<Keyword>,
     /// Extra Gmail search conditions; may be empty.
     pub mail_filter: String,
+    /// Leave out order emails from stores that `sync` reads directly.
+    pub mail_skip_synced_stores: bool,
     rules: Vec<Rule>,
 }
 
@@ -486,6 +489,7 @@ impl Config {
             mail_history,
             mail_keywords,
             mail_filter,
+            mail_skip_synced_stores: raw.mail_skip_synced_stores.unwrap_or(true),
             rules,
         })
     }
@@ -738,6 +742,7 @@ mod tests {
             mail_history: Some(_),
             mail_keywords: Some(_),
             mail_filter: Some(_),
+            mail_skip_synced_stores: Some(_),
             redact: Some(redact),
             redact_patterns: _,
             redact_terms: _,
@@ -756,6 +761,10 @@ mod tests {
         assert_eq!(example.mail_history, default.mail_history);
         assert_eq!(example.mail_keywords, default.mail_keywords);
         assert_eq!(example.mail_filter, default.mail_filter);
+        assert_eq!(
+            example.mail_skip_synced_stores,
+            default.mail_skip_synced_stores
+        );
     }
 
     #[test]

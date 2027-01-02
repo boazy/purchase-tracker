@@ -1,4 +1,5 @@
 use crate::{
+    browser::Store,
     config::{Config, Currency, Keyword},
     ledger::{self, ImportedMail},
     progress::{Display, plural},
@@ -57,9 +58,26 @@ impl std::str::FromStr for Since {
     }
 }
 
+/// Senders of order emails to leave out, because a sync reads the orders of registered stores.
+fn synced_senders(db: &Connection, cfg: &Config) -> Result<Vec<String>> {
+    // Only account commands and syncs create this table.
+    if !cfg.mail_skip_synced_stores || !db.table_exists(None, "stores")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = db.prepare("SELECT DISTINCT store FROM stores ORDER BY store")?;
+    let mut rows = stmt.query([])?;
+    let mut senders = Vec::new();
+    while let Some(row) = rows.next()? {
+        let store = Store::parse(row.get_ref(0)?.as_str()?)?;
+        senders.extend_from_slice(store.order_senders());
+    }
+    Ok(senders)
+}
+
 impl Filters {
-    /// Everything but the dates, in Gmail's search syntax.
-    fn conditions(&self, cfg: &Config) -> Result<String> {
+    /// Everything but the dates, in Gmail's search syntax. Mail from the senders in `skip` is
+    /// left out unless the user chose the conditions.
+    fn conditions(&self, cfg: &Config, skip: &[String]) -> Result<String> {
         let words = if self.any_subject {
             &[]
         } else if self.keyword.is_empty() {
@@ -83,17 +101,26 @@ impl Filters {
             !parts.is_empty(),
             "set a keyword or a filter; otherwise all of your mail would match"
         );
+        if self.filter.is_none() {
+            parts.extend(skip.iter().map(|sender| format!("-from:{sender}")));
+        }
         Ok(parts.join(" "))
     }
 
     /// The whole search. `last` is the day of the last complete scan with the same conditions.
-    fn query(&self, cfg: &Config, today: Date, last: Option<Date>) -> Result<String> {
+    fn query(
+        &self,
+        cfg: &Config,
+        skip: &[String],
+        today: Date,
+        last: Option<Date>,
+    ) -> Result<String> {
         let since = match &self.since {
             Some(since) => since.0,
             None => cfg.cutoff(true, today)?,
         };
         let since = since.max(last);
-        let mut query = self.conditions(cfg)?;
+        let mut query = self.conditions(cfg, skip)?;
         if let Some(day) = since {
             query.push_str(&format!(" after:{}", day.strftime("%Y/%m/%d")));
         }
@@ -361,7 +388,7 @@ pub fn probe(account: &str) -> Result<()> {
     let today = jiff::ZonedDateTime::now().date();
     let batch = fetch(
         account,
-        &Filters::default().query(&Config::default(), today, None)?,
+        &Filters::default().query(&Config::default(), &[], today, None)?,
         None,
         1,
         "--include-body",
@@ -388,7 +415,8 @@ pub fn search(
 ) -> Result<()> {
     // Senders choose these, so they must not reach the terminal as control codes.
     let clean = |text: &str| text.replace(char::is_control, " ");
-    let query = filters.query(cfg, jiff::ZonedDateTime::now().date(), None)?;
+    let skip = synced_senders(db, cfg)?;
+    let query = filters.query(cfg, &skip, jiff::ZonedDateTime::now().date(), None)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut scanned =
         db.prepare("SELECT EXISTS(SELECT 1 FROM mail_review WHERE account=? AND message=?)")?;
@@ -504,7 +532,8 @@ fn discover_with(
     // A one-off search says nothing about where the regular scan should continue, and
     // changing the configured search must not hide older mail that only now matches.
     let regular = *filters == Filters::default();
-    let history = format!("{:?} {}", cfg.mail_history, filters.conditions(cfg)?);
+    let skip = synced_senders(db, cfg)?;
+    let history = format!("{:?} {}", cfg.mail_history, filters.conditions(cfg, &skip)?);
     let mut since = None;
     if regular && !full {
         let last: Option<String> = db
@@ -521,7 +550,7 @@ fn discover_with(
             );
         }
     }
-    let query = filters.query(cfg, today, since)?;
+    let query = filters.query(cfg, &skip, today, since)?;
     let mut page = None::<String>;
     // Failed before: these wait until the new messages are read, so they cannot use up
     // the limit on every scan and keep older mail from ever being reached.
@@ -849,7 +878,7 @@ mod tests {
     fn options_replace_the_configured_search() {
         let today = "2026-03-01".parse().unwrap();
         let cfg = Config::from_toml("mail_keywords=['order','注文']").unwrap();
-        let query = |filters: Filters| filters.query(&cfg, today, None);
+        let query = |filters: Filters| filters.query(&cfg, &[], today, None);
         assert_eq!(
             query(Filters::default()).unwrap(),
             r#"{subject:"order" subject:"注文"} (-category:promotions) after:2026/01/30"#
@@ -941,11 +970,13 @@ mod tests {
         run(&cfg, &Filters::default(), 25);
         assert_eq!(cursors(), 1);
         let today = jiff::ZonedDateTime::now().date();
-        let month_ago = Filters::default().query(&cfg, today, None).unwrap();
+        let month_ago = Filters::default().query(&cfg, &[], today, None).unwrap();
         assert_ne!(run(&cfg, &Filters::default(), 25).2, month_ago);
         // New keywords look at the whole period again.
         let changed = Config::from_toml("mail_keywords=['order']").unwrap();
-        let whole = Filters::default().query(&changed, today, None).unwrap();
+        let whole = Filters::default()
+            .query(&changed, &[], today, None)
+            .unwrap();
         assert_eq!(run(&changed, &Filters::default(), 25).2, whole);
     }
     #[test]
@@ -1000,9 +1031,41 @@ mod tests {
         assert_eq!(cursors(), 1);
     }
     #[test]
+    fn order_mail_is_skipped_from_every_registered_store() {
+        let db = Connection::open_in_memory().unwrap();
+        let cfg = Config::default();
+        assert!(synced_senders(&db, &cfg).unwrap().is_empty());
+        db.execute_batch(
+            "CREATE TABLE stores(source TEXT PRIMARY KEY,store TEXT NOT NULL,account TEXT NOT NULL,last_scan TEXT,history TEXT);
+             INSERT INTO stores VALUES('amazon.co.jp:a','amazon.co.jp','a','2027-01-02','All'),
+               ('amazon.co.jp:b','amazon.co.jp','b','2027-01-02','All'),
+               ('shopify:account.shop.example:a','https://account.shop.example/orders','a',NULL,NULL);",
+        )
+        .unwrap();
+        let skip = synced_senders(&db, &cfg).unwrap();
+        assert_eq!(
+            skip,
+            [
+                "auto-confirm@amazon.co.jp",
+                "order-update@amazon.co.jp",
+                "shop.example"
+            ]
+        );
+        let off = Config::from_toml("mail_skip_synced_stores=false").unwrap();
+        assert!(synced_senders(&db, &off).unwrap().is_empty());
+        let regular = Filters::default().conditions(&cfg, &skip).unwrap();
+        assert!(regular.ends_with(" -from:order-update@amazon.co.jp -from:shop.example"));
+        // Asking for particular mail must find it.
+        let chosen = Filters {
+            filter: Some("from:amazon.co.jp".into()),
+            ..Default::default()
+        };
+        assert!(!chosen.conditions(&cfg, &skip).unwrap().contains("-from"));
+    }
+    #[test]
     fn mail_window_is_independent_of_store_history() {
         let today = "2026-03-01".parse().unwrap();
-        let query = |cfg: &Config| Filters::default().query(cfg, today, None).unwrap();
+        let query = |cfg: &Config| Filters::default().query(cfg, &[], today, None).unwrap();
         assert!(query(&Config::default()).ends_with("after:2026/01/30"));
         let cfg = Config::from_toml("mail_history='all'\nstore_history=5").unwrap();
         assert!(!query(&cfg).contains("after:"));

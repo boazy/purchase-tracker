@@ -53,6 +53,10 @@
 # "from:rakuten.co.jp" or "-category:promotions -subject:shipped". "" means none.
 #mail_filter = "-category:promotions"
 
+# Skip order emails from the stores you registered with `purchases account login`, because
+# `purchases sync` reads those orders. Receipts for Kindle books and Amazon Pay are still read.
+#mail_skip_synced_stores = true
+
 # Personal data to remove before text is sent to the model. [] turns this off.
 #redact = ["email", "phone", "url", "address", "card"]
 

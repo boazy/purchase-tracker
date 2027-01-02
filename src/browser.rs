@@ -19,6 +19,7 @@ pub struct Store {
     hosts: Vec<String>,
     adapter: &'static str,
     script: &'static str,
+    order_senders: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -35,34 +36,47 @@ impl Store {
     pub fn hosts(&self) -> &[String] {
         &self.hosts
     }
+    /// Domains or addresses that send this store's order emails, which a mail scan can leave out
+    /// because a sync reads the orders.
+    pub fn order_senders(&self) -> &[String] {
+        &self.order_senders
+    }
     pub fn account(&self, label: &crate::sync::Account) -> StoreAccount {
         StoreAccount(format!("{}:{}", self.key.0, label.as_str()))
     }
     pub fn parse(value: &str) -> Result<Self> {
-        let (key, start, adapter, script) = match value {
+        // The last part lists who sends the store's order emails. Name a whole domain unless it
+        // also sends receipts for purchases that the store's order history does not show.
+        let (key, start, adapter, script, order_senders) = match value {
             "rakuten" => (
                 value.to_owned(),
                 "https://order.my.rakuten.co.jp/purchase-history/order-list".to_owned(),
                 "rakuten",
                 include_str!("rakuten.js"),
+                // Rakuten's other services, such as Travel and Pay, use other subdomains.
+                vec!["order@rakuten.co.jp".into(), "shop.rakuten.co.jp".into()],
             ),
             "yahoo" => (
                 value.to_owned(),
                 "https://odhistory.shopping.yahoo.co.jp/order-history/list".to_owned(),
                 "yahoo",
                 include_str!("yahoo.js"),
+                // The rest of the domain belongs to Yahoo! Mail users and other services.
+                vec!["shopping-proorder-master@mail.yahoo.co.jp".into()],
             ),
             "mercari" => (
                 value.to_owned(),
                 "https://jp.mercari.com/mypage/purchases".to_owned(),
                 "mercari",
                 include_str!("mercari.js"),
+                vec!["mercari.jp".into(), "mercari.com".into()],
             ),
             "aliexpress" => (
                 value.to_owned(),
                 "https://www.aliexpress.com/p/order/index.html".to_owned(),
                 "aliexpress",
                 include_str!("aliexpress.js"),
+                vec!["aliexpress.com".into()],
             ),
             domain if domain.starts_with("amazon.") => {
                 ensure!(
@@ -99,6 +113,11 @@ impl Store {
                     format!("https://www.{domain}/your-orders/orders"),
                     "amazon",
                     include_str!("amazon.js"),
+                    // Other addresses send receipts for Kindle books and Amazon Pay.
+                    vec![
+                        format!("auto-confirm@{domain}"),
+                        format!("order-update@{domain}"),
+                    ],
                 )
             }
             url if url.starts_with("https://") => {
@@ -126,7 +145,20 @@ impl Store {
                 } else {
                     format!("shopify:{domain}")
                 };
-                (key, url.to_owned(), "shopify", include_str!("shopify.js"))
+                // An address on shopify.com does not tell the shop's own domain.
+                let senders = if domain == "shopify.com" {
+                    Vec::new()
+                } else {
+                    let shop = domain.trim_start_matches("www.");
+                    vec![shop.trim_start_matches("account.").to_owned()]
+                };
+                (
+                    key,
+                    url.to_owned(),
+                    "shopify",
+                    include_str!("shopify.js"),
+                    senders,
+                )
             }
             _ => eyre::bail!(
                 "use amazon.co.jp, amazon.com, another Amazon domain, rakuten, yahoo, mercari, aliexpress or an HTTPS Shopify account URL"
@@ -159,6 +191,7 @@ impl Store {
             hosts,
             adapter,
             script,
+            order_senders,
         })
     }
 }
