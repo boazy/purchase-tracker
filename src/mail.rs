@@ -168,6 +168,44 @@ impl Message {
     }
 }
 
+/// The text a reader would see. Shops mostly send HTML, which starts with pages of styling.
+fn visible_text(body: String) -> String {
+    static HTML: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<(?:!doctype|html|body|table|div|p|br)\b").unwrap());
+    if !HTML.is_match(&body) {
+        return body;
+    }
+    let Ok(text) = html2text::config::with_decorator(html2text::render::TrivialDecorator::new())
+        .raw_mode(true)
+        .allow_width_overflow()
+        .string_from_read(body.as_bytes(), 200)
+    else {
+        return body;
+    };
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        // Spacer images and preview padding leave lines of invisible characters.
+        let mut words = line
+            .split(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200f}' | '\u{feff}'
+                    )
+            })
+            .filter(|word| !word.is_empty());
+        if let Some(first) = words.next() {
+            out.push_str(first);
+            for word in words {
+                out.push(' ');
+                out.push_str(word);
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
 // Mask marketplace order numbers before phone/card redaction can split them.
 // Keep the reversible mapping local to a single message.
 #[derive(Default)]
@@ -588,7 +626,7 @@ fn discover_with(
     let mut page = None::<String>;
     'search: while let Some(search) = query {
         let batch = fetch(search, page.as_deref())?;
-        for message in batch.messages.into_iter().flatten() {
+        for mut message in batch.messages.into_iter().flatten() {
             if !seen.insert(message.id.0.clone()) {
                 continue;
             }
@@ -613,6 +651,7 @@ fn discover_with(
                 }
                 continue;
             }
+            message.body = visible_text(message.body);
             let attempts: Option<i64> = db
                 .query_row(
                     "SELECT attempts FROM mail_failures WHERE account=? AND message=?",
@@ -828,6 +867,25 @@ fn write_pending(db: &Connection, account: &str, out: impl Write) -> Result<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn html_mail_is_reduced_to_its_visible_text() {
+        let html = format!(
+            "<!DOCTYPE html><html><head><title>t</title><style>{}</style></head><body><div>\u{200c} \u{ad}</div><table><tr><td><table><tr><td>Mug&nbsp;x 2</td><td>&yen;1,000</td></tr></table></td></tr></table><p>注文番号 <a href=\"https://shop.example/?token=secret\">123</a></p></body></html>",
+            "td { color: red } ".repeat(1000)
+        );
+        let text = visible_text(html);
+        assert!(text.contains("Mug x 2"), "{text}");
+        assert!(
+            text.contains("¥1,000") && text.contains("注文番号 123"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("color") && !text.contains("secret"),
+            "{text}"
+        );
+        let plain = "Total < 5 USD\n\n  <orders@shop.example>";
+        assert_eq!(visible_text(plain.into()), plain);
+    }
     #[test]
     fn order_numbers_survive_phone_redaction_without_sending_them() {
         let message = Message {

@@ -20,7 +20,7 @@ pub mod stats;
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Gmail lines of one account (`?1`) that are not in the ledger yet, and whether they are held
 /// for review. Each value is a purchase line whose source is scoped to the account.
@@ -107,6 +107,15 @@ pub fn init(db: &mut Connection) -> Result<()> {
               PRIMARY KEY(a,b)) WITHOUT ROWID;
             CREATE INDEX different_items_b ON different_items(b);
             PRAGMA user_version=4;",
+        )?;
+    }
+    if version < 5 {
+        // Until now models got the styling of HTML mail instead of its text, so messages without
+        // a purchase have to be scanned again.
+        tx.execute_batch(
+            "DELETE FROM mail_review WHERE lines='[]';
+            DROP TABLE IF EXISTS mail_progress;
+            PRAGMA user_version=5;",
         )?;
     }
     tx.execute_batch(
