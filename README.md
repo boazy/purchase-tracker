@@ -160,7 +160,7 @@ purchases mail probe you@example.com  # check access
 purchases mail scan you@example.com   # find purchases and add them
 ```
 
-A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. It also skips order emails from the stores you registered, because `sync` reads those orders; set `mail_skip_synced_stores = false` to read them too. Shops registered with a `shopify.com` address are not skipped, because that address does not show which domain their emails come from. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
+A scan reads the last 30 days of mail whose subject contains a purchase word such as "order", "receipt" or "注文", and skips Gmail's Promotions category. It also skips order emails from the stores you registered, because `sync` reads those orders; set `mail_skip_synced_stores = false` to read them too. Shops registered with a `shopify.com` address are not skipped, because that address does not show which domain their emails come from. Each scan reads new mail first and then continues with older mail where the previous scan stopped. To go further back or look for something else, preview the matches first. `mail search` sends nothing to a model:
 
 ```bash
 purchases mail search you@example.com --since 2020-01-01
