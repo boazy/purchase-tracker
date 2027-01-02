@@ -370,6 +370,7 @@ struct RawConfig {
     mail_keywords: Option<Vec<Keyword>>,
     mail_filter: Option<String>,
     mail_skip_synced_stores: Option<bool>,
+    mail_judge_model: Option<String>,
     redact: Option<Vec<Redaction>>,
     #[serde(default)]
     redact_patterns: Vec<String>,
@@ -408,6 +409,8 @@ pub struct Config {
     pub mail_filter: String,
     /// Leave out order emails from stores that `sync` reads directly.
     pub mail_skip_synced_stores: bool,
+    /// OMP judge that picks the messages worth reading; `None` reads them all.
+    pub mail_judge_model: Option<String>,
     rules: Vec<Rule>,
 }
 
@@ -448,6 +451,13 @@ impl Config {
             bail!(
                 "name_model and category_model work only with harness \"omp\"; {harness} uses model for everything"
             );
+        }
+        let mail_judge_model = match raw.mail_judge_model {
+            None => (harness == Harness::Omp).then(|| "@judge".to_owned()),
+            judge => set(judge),
+        };
+        if harness != Harness::Omp && mail_judge_model.is_some() {
+            bail!("mail_judge_model works only with harness \"omp\"");
         }
         let name_model = name_model
             .or_else(|| model.clone())
@@ -490,6 +500,7 @@ impl Config {
             mail_keywords,
             mail_filter,
             mail_skip_synced_stores: raw.mail_skip_synced_stores.unwrap_or(true),
+            mail_judge_model,
             rules,
         })
     }
@@ -743,6 +754,7 @@ mod tests {
             mail_keywords: Some(_),
             mail_filter: Some(_),
             mail_skip_synced_stores: Some(_),
+            mail_judge_model: Some(_),
             redact: Some(redact),
             redact_patterns: _,
             redact_terms: _,
@@ -765,6 +777,7 @@ mod tests {
             example.mail_skip_synced_stores,
             default.mail_skip_synced_stores
         );
+        assert_eq!(example.mail_judge_model, default.mail_judge_model);
     }
 
     #[test]
@@ -773,9 +786,15 @@ mod tests {
         assert_eq!(names("model = 'm'"), "m");
         assert_eq!(names("model = 'm'\nname_model = 'n'"), "n");
         for harness in ["pi", "opencode"] {
-            let text = format!("harness = '{harness}'\ncategory_model = 'x'");
-            assert!(Config::from_toml(&text).is_err());
+            for setting in ["category_model", "mail_judge_model"] {
+                let text = format!("harness = '{harness}'\n{setting} = 'x'");
+                assert!(Config::from_toml(&text).is_err());
+            }
         }
+        let judge = |text| Config::from_toml(text).unwrap().mail_judge_model;
+        assert_eq!(judge("").as_deref(), Some("@judge"));
+        assert_eq!(judge("mail_judge_model = ''"), None);
+        assert_eq!(judge("harness = 'pi'"), None);
     }
 
     #[test]

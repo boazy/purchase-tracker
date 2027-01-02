@@ -168,7 +168,9 @@ purchases mail search you@example.com --since all --keyword 注文 --keyword "yo
 purchases mail search you@example.com --since 2019-01-01 --until 2019-12-31 --filter "from:rakuten.co.jp"
 ```
 
-Then run `mail scan` with the same options. It reads 25 new messages at a time unless you set `--limit`. Messages already scanned are skipped, so repeat the command to continue.
+Then run `mail scan` with the same options. It checks 100 new messages at a time unless you set `--limit`. Messages already scanned are skipped, so repeat the command to continue.
+
+With OMP, a scan first asks OMP's `judge` model which messages may contain a purchase, and your default model reads only those. `mail search` lists the others as `skipped`. Set `mail_judge_model = ""` to have every message read. If OMP has no judge model, or you use Pi or OpenCode, every message is read.
 
 | Option | Meaning |
 |---|---|
@@ -245,6 +247,7 @@ store_history = "all"    # or a number of days
 mail_history = 30        # days, or "all"
 mail_filter = "-category:promotions"  # as in Gmail's search box
 mail_skip_synced_stores = true  # skip order emails from registered stores
+mail_judge_model = "@judge"  # picks the emails worth reading, "" for all; OMP only
 name_model = "@default"  # names products in enrich; OMP only
 category_model = "@judge"  # picks categories in enrich; OMP only
 redact = ["email", "phone", "url", "address", "card"]
@@ -268,7 +271,7 @@ Some commands send data elsewhere:
 | `enrich` | Product titles and category names, to your model provider and, with OMP, the provider of its `judge` model |
 | `ask` | Your question and matching purchases, without seller, order number or links, to your model provider |
 | `dedup` | Titles, prices, dates and shops of possible duplicates, without order numbers, to your model provider |
-| `mail scan`, and `sync --all` after `mail add` | Subjects and the start of matching emails, to your model provider |
+| `mail scan`, and `sync --all` after `mail add` | Senders, subjects and the start of matching emails, to your model provider and, with OMP, the provider of its `judge` model |
 | `update photos` | Product image requests to store image hosts |
 | `report` | Currency codes and date ranges, to [Frankfurter](https://frankfurter.dev) |
 

@@ -159,8 +159,8 @@ enum MailAction {
         account: String,
         #[command(flatten)]
         filters: mail::Filters,
-        /// Maximum new messages to read; 0 reads none and handles only purchases already found
-        #[arg(long, default_value_t = 25)]
+        /// Maximum new messages to check; 0 checks none and handles only purchases already found
+        #[arg(long, default_value_t = mail::LIMIT)]
         limit: usize,
         /// Write the purchases to this file for review instead of adding them; - for stdout
         #[arg(short, long, value_name = "FILE")]

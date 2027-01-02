@@ -150,7 +150,7 @@ fn shops(
             Seen::Store(source) => duplicates::store_name(source).to_owned(),
             Seen::Mail { account, message } => {
                 let Some(account) = account else { continue };
-                sender_name(cfg, &sender(db, account, message, fetch_sender)?)
+                mail::sender_name(cfg, &sender(db, account, message, fetch_sender)?)
             }
         };
         if !shops.contains(&shop) {
@@ -188,20 +188,6 @@ fn sender(
         params![sender, account, message],
     )?;
     Ok(sender)
-}
-
-/// `Shop <orders@shop.example>` as `Shop (shop.example)`, leaving out the mailbox name.
-fn sender_name(cfg: &Config, sender: &str) -> String {
-    let (name, address) = match sender.rsplit_once('<') {
-        Some((name, address)) => (name.trim().trim_matches('"'), address),
-        None => ("", sender),
-    };
-    let domain = address
-        .rsplit_once('@')
-        .map_or("", |(_, domain)| domain)
-        .trim_end_matches('>')
-        .trim();
-    format!("{} ({domain})", cfg.redact(name)).trim().to_owned()
 }
 
 #[cfg(test)]

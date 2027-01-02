@@ -57,6 +57,10 @@
 # `purchases sync` reads those orders. Receipts for Kindle books and Amazon Pay are still read.
 #mail_skip_synced_stores = true
 
+# Judge model that first picks the Gmail messages that may contain a purchase, with "omp"
+# only. The model above then reads only those, which is faster and cheaper. "" turns this off.
+#mail_judge_model = "@judge"
+
 # Personal data to remove before text is sent to the model. [] turns this off.
 #redact = ["email", "phone", "url", "address", "card"]
 

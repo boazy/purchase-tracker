@@ -90,7 +90,7 @@ pub struct Sync {
     #[arg(long)]
     full: bool,
     /// Maximum new messages per registered Gmail account
-    #[arg(long, default_value_t = 25)]
+    #[arg(long, default_value_t = mail::LIMIT)]
     mail_limit: usize,
 }
 

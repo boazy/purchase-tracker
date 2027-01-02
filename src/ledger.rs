@@ -20,7 +20,7 @@ pub mod stats;
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// Gmail lines of one account (`?1`) that are not in the ledger yet, and whether they are held
 /// for review. Each value is a purchase line whose source is scoped to the account.
@@ -116,6 +116,13 @@ pub fn init(db: &mut Connection) -> Result<()> {
             "DELETE FROM mail_review WHERE lines='[]';
             DROP TABLE IF EXISTS mail_progress;
             PRAGMA user_version=5;",
+        )?;
+    }
+    if version < 6 {
+        // Set for messages that were not read because the judge saw no purchase in them.
+        tx.execute_batch(
+            "ALTER TABLE mail_review ADD COLUMN judged REAL;
+            PRAGMA user_version=6;",
         )?;
     }
     tx.execute_batch(
