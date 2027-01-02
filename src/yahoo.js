@@ -144,7 +144,7 @@ async function yahoo({ page, start, visit, emit, since, progress }) {
         }
       } catch {
         // A redirect to the login host is cross-origin, so it surfaces as a network failure too.
-        return { error: 'details request failed (network error or expired sign-in)' };
+        return { unreachable: true };
       }
       if (new URL(response.url).hostname !== location.hostname) return { auth: true };
       if (!response.ok) return { error: `HTTP ${response.status}` };
@@ -177,6 +177,30 @@ async function yahoo({ page, start, visit, emit, since, progress }) {
       };
     }, form);
 
+  // From time to time Yahoo sends a details request through its login host to renew the session.
+  // Only a page load can follow that; afterwards background requests work again.
+  const renewSession = async (form) => {
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 45000 }),
+      page.evaluate(({ action, method, fields }) => {
+        const copy = document.createElement('form');
+        copy.action = action;
+        copy.method = method;
+        for (const [name, value] of fields) {
+          const input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = name;
+          input.value = value;
+          copy.append(input);
+        }
+        document.body.append(copy);
+        // A field named "submit" would hide the form's own method.
+        HTMLFormElement.prototype.submit.call(copy);
+      }, form),
+    ]);
+    if (new URL(page.url()).hostname !== HOST) throw new Error('Store authentication required');
+  };
+
   const field = (form, name) => {
     const hit = form.fields.find(([key]) => key === name);
     return hit ? nfkc(hit[1]) : '';
@@ -192,8 +216,13 @@ async function yahoo({ page, start, visit, emit, since, progress }) {
     if (!progress.begin(oid, listDate)) return true;
 
     await page.waitForTimeout(150);
-    const details = await readDetails(order.form);
+    let details = await readDetails(order.form);
+    if (details.unreachable) {
+      await renewSession(order.form);
+      details = await readDetails(order.form);
+    }
     if (details.auth) throw new Error('Store authentication required');
+    if (details.unreachable) fail(`order ${oid}: details request failed`);
     if (details.error) fail(`order ${oid}: ${details.error}`);
 
     const number = nfkc(details.number);

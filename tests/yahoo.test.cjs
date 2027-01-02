@@ -139,7 +139,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function run({ since = null, listPages = lists, detailPages = detailFixtures, saved } = {}) {
+async function run({ since = null, listPages = lists, detailPages = detailFixtures, saved, expired = false } = {}) {
   const record = recorder(saved);
   const context = await browser.newContext();
   const tab = await context.newPage();
@@ -150,7 +150,9 @@ async function run({ since = null, listPages = lists, detailPages = detailFixtur
     const url = new URL(request.url());
     if (url.pathname === '/order-history/details' && request.method() === 'POST') {
       const oid = new URLSearchParams(request.postData() || '').get('oid');
-      fetched.push(oid);
+      if (request.isNavigationRequest()) expired = false;
+      else if (expired) return route.abort();
+      else fetched.push(oid);
       const fixture = detailPages[oid];
       return route.fulfill(fixture ? html(details(fixture)) : { status: 404, body: 'not found' });
     }
@@ -210,6 +212,13 @@ test('continues an interrupted sync without reading saved orders again', async (
   const resumed = await run({ saved: all.orders.slice(1).map((o) => [o.key, []]) });
   assert.deepEqual(resumed.fetched, [all.orders[0].key]);
   assert.equal(resumed.status.done, all.status.done);
+});
+
+test('renews the session with a page load when a details request is sent to the login host', async () => {
+  const [renewed, usual] = [await run({ expired: true }), await run()];
+  assert.deepEqual(renewed.lines, usual.lines);
+  assert.deepEqual(renewed.fetched, usual.fetched);
+  assert.deepEqual(renewed.visited, usual.visited);
 });
 
 test('stops at the since date without fetching older order details', async () => {
