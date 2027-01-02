@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 /// Messages less likely than this to contain a purchase are skipped. It is low because a wrongly
 /// skipped receipt goes unnoticed, while a needlessly read message only costs a little.
 pub const UNLIKELY: f64 = 0.2;
+/// Messages at least this likely to contain a purchase are read again if none was found.
+pub const LIKELY: f64 = 0.5;
 
 pub struct Judge {
     gateway: Gateway,

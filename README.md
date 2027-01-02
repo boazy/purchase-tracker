@@ -170,7 +170,7 @@ purchases mail search you@example.com --since 2019-01-01 --until 2019-12-31 --fi
 
 Then run `mail scan` with the same options. It checks 100 new messages at a time unless you set `--limit`. Messages already scanned are skipped, so repeat the command to continue.
 
-With OMP, a scan first asks OMP's `judge` model which messages may contain a purchase, and your default model reads only those. `mail search` lists the others as `skipped`. Set `mail_judge_model = ""` to have every message read. If OMP has no judge model, or you use Pi or OpenCode, every message is read.
+With OMP, a scan first asks OMP's `judge` model which messages may contain a purchase, and your default model reads only those, 10 per request. If an answer looks wrong, that message is read again on its own. `mail search` lists the others as `skipped`. Set `mail_judge_model = ""` to have every message read. If OMP has no judge model, or you use Pi or OpenCode, every message is read.
 
 | Option | Meaning |
 |---|---|
